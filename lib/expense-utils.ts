@@ -1,19 +1,16 @@
+import {
+  canManageLedgerRecord,
+  validateLedgerEntryInput,
+  type LedgerEntryValidationInput,
+  type LedgerEntryValidationResult,
+} from "./validation.ts";
+
 /**
  * Utility functions, validation, and permissions for Expense operations.
  */
 
-export interface ExpenseValidationInput {
-  title: string;
-  amount: string | number;
-  accountId: string;
-  date: string;
-}
-
-export interface ExpenseValidationResult {
-  isValid: boolean;
-  error: string | null;
-  parsedAmount: number;
-}
+export type ExpenseValidationInput = LedgerEntryValidationInput;
+export type ExpenseValidationResult = LedgerEntryValidationResult;
 
 /**
  * Validates expense form fields for create and edit operations.
@@ -21,47 +18,10 @@ export interface ExpenseValidationResult {
 export function validateExpenseInput(
   input: ExpenseValidationInput
 ): ExpenseValidationResult {
-  const trimmedTitle = (input.title || "").trim();
-  if (!trimmedTitle) {
-    return {
-      isValid: false,
-      error: "Expense title is required.",
-      parsedAmount: 0,
-    };
-  }
-
-  const parsedAmount =
-    typeof input.amount === "number" ? input.amount : parseFloat(input.amount);
-
-  if (isNaN(parsedAmount) || parsedAmount <= 0) {
-    return {
-      isValid: false,
-      error: "Amount must be a valid positive number.",
-      parsedAmount: 0,
-    };
-  }
-
-  if (!input.accountId || !input.accountId.trim()) {
-    return {
-      isValid: false,
-      error: "Please select a payment account.",
-      parsedAmount: 0,
-    };
-  }
-
-  if (!input.date || !input.date.trim()) {
-    return {
-      isValid: false,
-      error: "Date is required.",
-      parsedAmount: 0,
-    };
-  }
-
-  return {
-    isValid: true,
-    error: null,
-    parsedAmount,
-  };
+  return validateLedgerEntryInput(input, {
+    titleLabel: "Expense title",
+    accountError: "Please select a payment account.",
+  });
 }
 
 /**
@@ -72,6 +32,5 @@ export function validateExpenseInput(
 export function canManageExpense(
   userRole?: "admin" | "moderator" | string | null
 ): boolean {
-  return userRole === "admin" || userRole === "moderator";
+  return canManageLedgerRecord(userRole);
 }
-

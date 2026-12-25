@@ -3,6 +3,7 @@
 import React, { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
+import { LoadingSpinner } from "@/components/loading-spinner";
 
 const PUBLIC_PATHS = ["/login", "/signup"];
 
@@ -11,53 +12,44 @@ export const AuthGuard = ({ children }: { children: React.ReactNode }) => {
   const router = useRouter();
   const pathname = usePathname();
 
+  const isPublicPath = PUBLIC_PATHS.includes(pathname);
+
   useEffect(() => {
     if (loading) return;
-
-    const isPublicPath = PUBLIC_PATHS.includes(pathname);
 
     if (!user) {
       if (!isPublicPath) {
         router.replace("/login");
       }
-    } else {
-      // User is authenticated
-      if (!profile) {
-        // Profile is loading or not created yet
-        return;
-      }
-
-      if (!profile.approved) {
-        if (pathname !== "/pending") {
-          router.replace("/pending");
-        }
-      } else {
-        // User is approved
-        if (pathname === "/pending" || isPublicPath) {
-          router.replace("/dashboard");
-        }
-
-        // Admin-only paths
-        if (pathname === "/users" && profile.role !== "admin") {
-          router.replace("/dashboard");
-        }
-      }
+      return;
     }
-  }, [user, profile, loading, pathname, router]);
+
+    if (!profile) return;
+
+    if (!profile.approved) {
+      if (pathname !== "/pending") {
+        router.replace("/pending");
+      }
+      return;
+    }
+
+    if (pathname === "/pending" || isPublicPath) {
+      router.replace("/dashboard");
+      return;
+    }
+
+    if (pathname === "/users" && profile.role !== "admin") {
+      router.replace("/dashboard");
+    }
+  }, [user, profile, loading, pathname, isPublicPath, router]);
 
   if (loading) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-2">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-          <p className="text-sm text-muted-foreground font-sans">Loading</p>
-        </div>
+        <LoadingSpinner label="Loading" />
       </div>
     );
   }
-
-  // Handle access state before rendering children to prevent page flash
-  const isPublicPath = PUBLIC_PATHS.includes(pathname);
 
   if (!user) {
     return isPublicPath ? <>{children}</> : null;
@@ -66,10 +58,7 @@ export const AuthGuard = ({ children }: { children: React.ReactNode }) => {
   if (!profile) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-2">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-          <p className="text-sm text-muted-foreground font-sans">Loading account</p>
-        </div>
+        <LoadingSpinner label="Loading account" />
       </div>
     );
   }

@@ -1,96 +1,108 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { 
-  collection, 
-  onSnapshot, 
-  query, 
-  doc, 
-  updateDoc, 
-  orderBy,
-  deleteDoc
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { useAuth } from "@/context/auth-context";
-import { NavLayout } from "@/components/nav-layout";
-import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import React, { useMemo, useState } from "react";
+import { collection, orderBy, query } from "firebase/firestore";
+import { Check, ShieldAlert, Trash2, X } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Check, X, ShieldAlert, Trash2 } from "lucide-react";
-import { UserProfile } from "@/context/auth-context";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { LoadingSpinner } from "@/components/loading-spinner";
+import { NavLayout } from "@/components/nav-layout";
+import { useAuth } from "@/context/auth-context";
+import { useFirestoreCollection } from "@/hooks/use-firestore-collection";
+import { db } from "@/lib/firebase";
+import { getErrorMessage } from "@/lib/format";
+import {
+  deleteUserProfile,
+  updateUserApproval,
+  updateUserRole,
+} from "@/services/users.service";
+import type { UserProfile } from "@/types/auth";
 
 export default function UsersAdminPage() {
   const { profile } = useAuth();
-  const [users, setUsers] = useState<UserProfile[]>([]);
-  const [loading, setLoading] = useState(true);
+  const isAdmin = profile?.role === "admin";
 
-  useEffect(() => {
-    if (profile?.role !== "admin") return;
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-    const usersQuery = query(collection(db, "users"), orderBy("createdAt", "desc"));
-    const unsubscribe = onSnapshot(usersQuery, (snapshot) => {
-      const items: UserProfile[] = [];
-      snapshot.forEach((doc) => {
-        items.push({ uid: doc.id, ...doc.data() } as UserProfile);
-      });
-      setUsers(items);
-      setLoading(false);
-    }, (error) => {
-      console.error("Users admin query error:", error);
-      setLoading(false);
-    });
+  const usersQuery = useMemo(
+    () =>
+      isAdmin
+        ? query(collection(db, "users"), orderBy("createdAt", "desc"))
+        : null,
+    [isAdmin]
+  );
 
-    return () => unsubscribe();
-  }, [profile]);
+  const { items: users, loading } = useFirestoreCollection<UserProfile>(
+    usersQuery,
+    "uid"
+  );
 
   const handleToggleApproval = async (user: UserProfile) => {
+    setActionError(null);
     if (user.uid === profile?.uid) {
-      alert("You cannot revoke approval for your own account.");
+      setActionError("You cannot revoke approval for your own account.");
       return;
     }
 
     try {
-      await updateDoc(doc(db, "users", user.uid), {
-        approved: !user.approved
-      });
+      await updateUserApproval(user.uid, !user.approved);
     } catch (err) {
       console.error("Error toggling user approval:", err);
+      setActionError(getErrorMessage(err, "Failed to update user approval."));
     }
   };
 
   const handleToggleRole = async (user: UserProfile) => {
+    setActionError(null);
     if (user.uid === profile?.uid) {
-      alert("You cannot change your own role.");
+      setActionError("You cannot change your own role.");
       return;
     }
 
     const nextRole = user.role === "admin" ? "moderator" : "admin";
     try {
-      await updateDoc(doc(db, "users", user.uid), {
-        role: nextRole
-      });
+      await updateUserRole(user.uid, nextRole);
     } catch (err) {
       console.error("Error changing user role:", err);
+      setActionError(getErrorMessage(err, "Failed to update user role."));
     }
   };
 
-  const handleDeleteUser = async (user: UserProfile) => {
-    if (user.uid === profile?.uid) {
-      alert("You cannot delete your own account.");
-      return;
-    }
-
-    if (confirm(`Are you sure you want to delete ${user.email}? This will only delete their database profile, not their login auth credentials.`)) {
-      try {
-        await deleteDoc(doc(db, "users", user.uid));
-      } catch (err) {
-        console.error("Error deleting user document:", err);
-      }
+  const handleConfirmDelete = async () => {
+    if (!userToDelete) return;
+    setActionError(null);
+    setDeleting(true);
+    try {
+      await deleteUserProfile(userToDelete.uid);
+      setUserToDelete(null);
+    } catch (err) {
+      console.error("Error deleting user document:", err);
+      setActionError(getErrorMessage(err, "Failed to delete user profile."));
+    } finally {
+      setDeleting(false);
     }
   };
 
-  if (profile?.role !== "admin") {
+  if (!isAdmin) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-background">
         <div className="text-center space-y-2">
@@ -108,24 +120,32 @@ export default function UsersAdminPage() {
     <NavLayout>
       <div className="space-y-6">
         <div>
-          <h2 className="text-xl font-bold font-sans tracking-tight">User Accounts</h2>
+          <h2 className="text-xl font-bold font-sans tracking-tight">
+            User Accounts
+          </h2>
           <p className="text-sm text-muted-foreground font-sans">
             Review and approve moderator accounts, configure roles.
           </p>
         </div>
 
+        {actionError && (
+          <Alert variant="destructive">
+            <AlertDescription>{actionError}</AlertDescription>
+          </Alert>
+        )}
+
         <Card className="border border-border shadow-sm">
           <CardHeader className="p-4 sm:p-6 border-b border-border">
-            <CardTitle className="text-md font-bold font-sans">Registered Users</CardTitle>
+            <CardTitle className="text-md font-bold font-sans">
+              Registered Users
+            </CardTitle>
             <CardDescription className="text-xs font-sans">
               Control which accounts have permission to login and see data.
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             {loading ? (
-              <div className="flex justify-center items-center py-12">
-                <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-              </div>
+              <LoadingSpinner />
             ) : users.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground font-sans text-sm">
                 No user records found.
@@ -146,10 +166,15 @@ export default function UsersAdminPage() {
                     <TableRow key={u.uid}>
                       <TableCell className="font-medium">{u.email}</TableCell>
                       <TableCell className="text-sm text-muted-foreground">
-                        {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "-"}
+                        {u.createdAt
+                          ? new Date(u.createdAt).toLocaleDateString()
+                          : "-"}
                       </TableCell>
                       <TableCell className="text-center">
-                        <Badge variant="outline" className="capitalize font-sans font-normal">
+                        <Badge
+                          variant="outline"
+                          className="capitalize font-sans font-normal"
+                        >
                           {u.role}
                         </Badge>
                       </TableCell>
@@ -174,9 +199,13 @@ export default function UsersAdminPage() {
                             disabled={u.uid === profile?.uid}
                           >
                             {u.approved ? (
-                              <span className="flex items-center gap-1 text-yellow-600"><X className="h-3 w-3" /> Revoke</span>
+                              <span className="flex items-center gap-1 text-yellow-600">
+                                <X className="h-3 w-3" /> Revoke
+                              </span>
                             ) : (
-                              <span className="flex items-center gap-1 text-green-600"><Check className="h-3 w-3" /> Approve</span>
+                              <span className="flex items-center gap-1 text-green-600">
+                                <Check className="h-3 w-3" /> Approve
+                              </span>
                             )}
                           </Button>
                           <Button
@@ -189,11 +218,12 @@ export default function UsersAdminPage() {
                             Change Role
                           </Button>
                           <Button
-                            onClick={() => handleDeleteUser(u)}
+                            onClick={() => setUserToDelete(u)}
                             variant="outline"
                             size="icon"
                             className="h-8 w-8 text-destructive border-destructive/20 hover:bg-destructive/10"
                             disabled={u.uid === profile?.uid}
+                            title="Delete User Profile"
                           >
                             <Trash2 className="h-4 w-4" />
                           </Button>
@@ -207,6 +237,17 @@ export default function UsersAdminPage() {
           </CardContent>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(userToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setUserToDelete(null);
+        }}
+        title="Delete User Profile"
+        description={`Are you sure you want to delete ${userToDelete?.email}? This will only delete their database profile, not their login auth credentials.`}
+        onConfirm={handleConfirmDelete}
+        loading={deleting}
+      />
     </NavLayout>
   );
 }
