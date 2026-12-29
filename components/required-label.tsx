@@ -17,9 +17,16 @@ export const RequiredLabel: React.FC<RequiredLabelProps> = ({
   className = "",
 }) => {
   return (
-    <Label htmlFor={htmlFor} className={`flex items-center gap-1 font-sans ${className}`}>
+    <Label
+      htmlFor={htmlFor}
+      className={`flex items-center gap-0.5 text-xs font-medium text-foreground ${className}`}
+    >
       {children}
-      {required && <span className="text-destructive font-semibold font-sans text-sm">*</span>}
+      {required && (
+        <span className="text-destructive" aria-hidden="true">
+          *
+        </span>
+      )}
     </Label>
   );
 };

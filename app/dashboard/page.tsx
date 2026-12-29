@@ -11,7 +11,33 @@ import {
 import { db } from "@/lib/firebase";
 import { Account, AccountAdjustment } from "@/lib/accounts-db";
 import { useAuth } from "@/context/auth-context";
+import {
+  buildRecentActivity,
+  buildRevenueTrendData,
+  computeChannelBreakdown,
+  computeExpenseBreakdown,
+  computePendingInstallments,
+  computeProfitMarginPercent,
+  computeQuickMetrics,
+  computeSalesBreakdown,
+  formatPeriodBucketLabel,
+  getDefaultChartGranularity,
+  type ChartGranularity,
+} from "@/lib/dashboard-utils";
 import { NavLayout } from "@/components/nav-layout";
+import { DataErrorState } from "@/components/data-error-state";
+import { RevenueTrendCard } from "@/components/dashboard/revenue-trend-card";
+import { QuickMetricsStrip } from "@/components/dashboard/quick-metrics-strip";
+import { PendingInstallmentsCard } from "@/components/dashboard/pending-installments-card";
+import { SalesByChannelCard } from "@/components/dashboard/sales-by-channel-card";
+import { ExpenseBreakdownCard } from "@/components/dashboard/expense-breakdown-card";
+import { RecentActivityCard } from "@/components/dashboard/recent-activity-card";
+import type {
+  Expense,
+  FilterType,
+  IncomeItem,
+  Sale,
+} from "@/components/dashboard/types";
 import {
   Card,
   CardContent,
@@ -36,25 +62,21 @@ import {
 } from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import {
-  Users,
   TrendingUp,
   Coins,
-  Calendar,
   Wallet,
-  Lock,
-  Globe,
   ArrowUp,
   ArrowDown,
   Eye,
   EyeOff,
   ArrowUpRight,
   Banknote,
+  Percent,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ResponsiveContainer,
-  BarChart,
-  Bar,
   XAxis,
   YAxis,
   Tooltip,
@@ -65,72 +87,6 @@ import {
   Pie,
   Cell,
 } from "recharts";
-
-const formatDateLabel = (label: any): any => {
-  if (typeof label !== "string") return label;
-  if (!label) return "";
-  try {
-    const parts = label.split("-");
-    if (parts.length !== 3) return label;
-    const [year, month, day] = parts;
-    const date = new Date(Number(year), Number(month) - 1, Number(day));
-    if (isNaN(date.getTime())) return label;
-    return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-  } catch {
-    return label;
-  }
-};
-
-interface ProductItem {
-  productId: string;
-  name: string;
-  price: number;
-  quantity: number;
-}
-
-interface Sale {
-  id: string;
-  customerSocialName: string;
-  transactionName: string;
-  transactionMethod: string;
-  date: string;
-  products: ProductItem[];
-  subtotal: number;
-  total: number;
-  approved: boolean;
-  shared?: boolean;
-  createdAt: string;
-  saleType?: "product" | "service";
-  serviceType?: string;
-  serviceName?: string;
-  paymentType?: "Full" | "Partial";
-  installmentPlan?: "2" | "3" | "custom";
-  installments?: any[];
-}
-
-interface Expense {
-  id: string;
-  title: string;
-  amount: number;
-  date: string;
-  approved: boolean;
-  shared?: boolean;
-  createdAt: string;
-  expenseType?: "business" | "personal";
-  note?: string;
-}
-
-interface IncomeItem {
-  id: string;
-  title: string;
-  amount: number;
-  date: string;
-  approved?: boolean;
-  shared?: boolean;
-  createdAt: string;
-  incomeType?: "business" | "personal" | "other";
-  note?: string;
-}
 
 interface CompareBadgeProps {
   current: number;
@@ -196,7 +152,7 @@ function CompareBadge({
 const computeMetrics = (
   filteredSales: Sale[],
   filteredExpenses: Expense[],
-  filteredIncomes: IncomeItem[] = []
+  filteredIncomes: IncomeItem[] = [],
 ) => {
   // Distinct Customers (calculated using sale.transactionName)
   const customerSet = new Set<string>();
@@ -290,51 +246,7 @@ const computeMetrics = (
   const sharedRevenues = sharedInflowVal - sharedExpensesVal;
   const privateRevenues = privateInflowVal - privateExpensesVal;
 
-  // Top Selling Items / Popular Offerings
-  const itemCounts: {
-    [id: string]: {
-      name: string;
-      quantity: number;
-      revenue: number;
-      category: "product" | "service";
-    };
-  } = {};
-
-  filteredSales.forEach((sale) => {
-    if (sale.saleType === "service") {
-      const serviceKey = `service-${sale.serviceName || sale.serviceType || "Unknown Service"}`;
-      if (!itemCounts[serviceKey]) {
-        itemCounts[serviceKey] = {
-          name: sale.serviceName || sale.serviceType || "Unknown Service",
-          quantity: 0,
-          revenue: 0,
-          category: "service",
-        };
-      }
-      itemCounts[serviceKey].quantity += 1;
-      itemCounts[serviceKey].revenue += sale.total;
-    } else {
-      if (sale.products) {
-        sale.products.forEach((p) => {
-          const productKey = `product-${p.productId}`;
-          if (!itemCounts[productKey]) {
-            itemCounts[productKey] = {
-              name: p.name,
-              quantity: 0,
-              revenue: 0,
-              category: "product",
-            };
-          }
-          itemCounts[productKey].quantity += p.quantity;
-          itemCounts[productKey].revenue += p.price * p.quantity;
-        });
-      }
-    }
-  });
-
-  const topProducts = Object.values(itemCounts)
-    .sort((a, b) => b.quantity - a.quantity)
-    .slice(0, 5);
+  const salesBreakdown = computeSalesBreakdown(filteredSales);
 
   return {
     customerCount: customerSet.size,
@@ -361,19 +273,20 @@ const computeMetrics = (
     revenues,
     sharedRevenues,
     privateRevenues,
-    topProducts,
+    salesBreakdown,
   };
 };
 
-type FilterType = "1w" | "1m" | "3m" | "1y" | "18m" | "2y" | "3y" | "custom";
-
 export default function DashboardPage() {
   const { profile } = useAuth();
+  const isAdmin = profile?.role === "admin";
   const [sales, setSales] = useState<Sale[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [incomes, setIncomes] = useState<IncomeItem[]>([]);
   const [loadingSales, setLoadingSales] = useState(true);
   const [loadingExpenses, setLoadingExpenses] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [retryKey, setRetryKey] = useState(0);
 
   // Admin-only: accounts and adjustments
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -385,6 +298,10 @@ export default function DashboardPage() {
   const [filter, setFilter] = useState<FilterType>("1y");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [granularityOverride, setGranularityOverride] = useState<{
+    filterKey: string;
+    value: ChartGranularity;
+  } | null>(null);
 
   // Subscriptions
   useEffect(() => {
@@ -413,7 +330,8 @@ export default function DashboardPage() {
         setLoadingSales(false);
       },
       (err) => {
-        console.error("Sales snapshot error:", err);
+        console.warn("Sales snapshot error:", err);
+        setLoadError(err);
         setLoadingSales(false);
       },
     );
@@ -440,7 +358,8 @@ export default function DashboardPage() {
         setIncomes(items);
       },
       (err) => {
-        console.error("Incomes snapshot error:", err);
+        console.warn("Incomes snapshot error:", err);
+        setLoadError(err);
       },
     );
 
@@ -467,7 +386,8 @@ export default function DashboardPage() {
         setLoadingExpenses(false);
       },
       (err) => {
-        console.error("Expenses snapshot error:", err);
+        console.warn("Expenses snapshot error:", err);
+        setLoadError(err);
         setLoadingExpenses(false);
       },
     );
@@ -492,7 +412,8 @@ export default function DashboardPage() {
           setLoadingAccounts(false);
         },
         (err) => {
-          console.error("Accounts snapshot error:", err);
+          console.warn("Accounts snapshot error:", err);
+          setLoadError(err);
           setLoadingAccounts(false);
         },
       );
@@ -512,13 +433,11 @@ export default function DashboardPage() {
           setLoadingAdjustments(false);
         },
         (err) => {
-          console.error("Adjustments snapshot error:", err);
+          console.warn("Adjustments snapshot error:", err);
+          setLoadError(err);
           setLoadingAdjustments(false);
         },
       );
-    } else {
-      setLoadingAccounts(false);
-      setLoadingAdjustments(false);
     }
 
     return () => {
@@ -528,7 +447,18 @@ export default function DashboardPage() {
       unsubAccounts?.();
       unsubAdjustments?.();
     };
-  }, [profile]);
+  }, [profile, retryKey]);
+
+  const handleRetryLoad = () => {
+    setLoadError(null);
+    setLoadingSales(true);
+    setLoadingExpenses(true);
+    if (isAdmin) {
+      setLoadingAccounts(true);
+      setLoadingAdjustments(true);
+    }
+    setRetryKey((k) => k + 1);
+  };
 
   // Compute date boundaries
   const dateRange = useMemo(() => {
@@ -628,116 +558,104 @@ export default function DashboardPage() {
 
   // Compute Previous Metrics
   const prevMetrics = useMemo(() => {
-    const { prevFilteredSales, prevFilteredExpenses, prevFilteredIncomes } = previousFilteredData;
-    return computeMetrics(prevFilteredSales, prevFilteredExpenses, prevFilteredIncomes);
+    const { prevFilteredSales, prevFilteredExpenses, prevFilteredIncomes } =
+      previousFilteredData;
+    return computeMetrics(
+      prevFilteredSales,
+      prevFilteredExpenses,
+      prevFilteredIncomes,
+    );
   }, [previousFilteredData]);
 
   const showCompare =
     filter !== "custom" || (startDate !== "" && endDate !== "");
 
-  // Format chart data by day / date
-  const chartData = useMemo(() => {
-    const { filteredSales, filteredExpenses, filteredIncomes } = filteredData;
-    const dailyMap: {
-      [date: string]: {
-        date: string;
-        sales: number;
-        expenses: number;
-        sharedSales: number;
-        privateSales: number;
-        sharedExpenses: number;
-        privateExpenses: number;
-      };
-    } = {};
+  const currentProfitMargin = computeProfitMarginPercent(
+    metrics.revenues,
+    metrics.totalInflow || metrics.totalSales
+  );
+  const previousProfitMargin = computeProfitMarginPercent(
+    prevMetrics.revenues,
+    prevMetrics.totalInflow || prevMetrics.totalSales
+  );
+  const profitMarginDelta =
+    currentProfitMargin !== null && previousProfitMargin !== null
+      ? currentProfitMargin - previousProfitMargin
+      : null;
 
-    // Populate dates
-    filteredSales.forEach((sale) => {
-      if (sale.saleType === "service" && sale.installments) {
-        sale.installments.forEach((inst) => {
-          if (inst.status === "Paid") {
-            const dateStr = inst.paidDate || sale.date;
-            if (!dailyMap[dateStr]) {
-              dailyMap[dateStr] = {
-                date: dateStr,
-                sales: 0,
-                expenses: 0,
-                sharedSales: 0,
-                privateSales: 0,
-                sharedExpenses: 0,
-                privateExpenses: 0,
-              };
-            }
-            dailyMap[dateStr].sales += inst.amount;
-            if (sale.shared === true) {
-              dailyMap[dateStr].sharedSales += inst.amount;
-            } else {
-              dailyMap[dateStr].privateSales += inst.amount;
-            }
-          }
-        });
-      } else {
-        if (!dailyMap[sale.date]) {
-          dailyMap[sale.date] = {
-            date: sale.date,
-            sales: 0,
-            expenses: 0,
-            sharedSales: 0,
-            privateSales: 0,
-            sharedExpenses: 0,
-            privateExpenses: 0,
-          };
-        }
-        dailyMap[sale.date].sales += sale.total;
-        if (sale.shared === true) {
-          dailyMap[sale.date].sharedSales += sale.total;
-        } else {
-          dailyMap[sale.date].privateSales += sale.total;
-        }
-      }
-    });
+  const filterKey = `${filter}|${startDate}|${endDate}`;
+  const defaultGranularity = useMemo(
+    () => getDefaultChartGranularity(dateRange.start, dateRange.end, filter),
+    [dateRange, filter]
+  );
+  const chartGranularity: ChartGranularity =
+    granularityOverride?.filterKey === filterKey
+      ? granularityOverride.value
+      : defaultGranularity;
 
-    filteredIncomes.forEach((inc) => {
-      if (!dailyMap[inc.date]) {
-        dailyMap[inc.date] = {
-          date: inc.date,
-          sales: 0,
-          expenses: 0,
-          sharedSales: 0,
-          privateSales: 0,
-          sharedExpenses: 0,
-          privateExpenses: 0,
-        };
-      }
-      dailyMap[inc.date].sales += inc.amount;
-      if (inc.shared === true) {
-        dailyMap[inc.date].sharedSales += inc.amount;
-      } else {
-        dailyMap[inc.date].privateSales += inc.amount;
-      }
-    });
+  const includeYearInChartLabel = useMemo(() => {
+    const startYear = dateRange.start.getFullYear();
+    const endYear = dateRange.end.getFullYear();
+    return startYear !== endYear || chartGranularity === "monthly";
+  }, [dateRange, chartGranularity]);
 
-    filteredExpenses.forEach((exp) => {
-      if (!dailyMap[exp.date]) {
-        dailyMap[exp.date] = {
-          date: exp.date,
-          sales: 0,
-          expenses: 0,
-          sharedSales: 0,
-          privateSales: 0,
-          sharedExpenses: 0,
-          privateExpenses: 0,
-        };
-      }
-      dailyMap[exp.date].expenses += exp.amount;
-      if (exp.shared === true) {
-        dailyMap[exp.date].sharedExpenses += exp.amount;
-      } else {
-        dailyMap[exp.date].privateExpenses += exp.amount;
-      }
-    });
+  const formatChartLabel = React.useCallback(
+    (label: unknown) =>
+      typeof label === "string"
+        ? formatPeriodBucketLabel(
+            label,
+            chartGranularity,
+            includeYearInChartLabel
+          )
+        : String(label ?? ""),
+    [chartGranularity, includeYearInChartLabel]
+  );
 
-    return Object.values(dailyMap).sort((a, b) => a.date.localeCompare(b.date));
-  }, [filteredData]);
+  // Format chart data by day or month (zero-filled months, cross-month paid installments)
+  const chartData = useMemo(
+    () =>
+      buildRevenueTrendData(
+        sales,
+        expenses,
+        incomes,
+        dateRange.start,
+        dateRange.end,
+        chartGranularity
+      ),
+    [sales, expenses, incomes, dateRange, chartGranularity]
+  );
+
+  // User dashboard analytics
+  const quickMetrics = useMemo(
+    () => computeQuickMetrics(filteredData.filteredSales, metrics.salesBreakdown),
+    [filteredData.filteredSales, metrics.salesBreakdown]
+  );
+
+  const pendingInstallments = useMemo(
+    () => computePendingInstallments(filteredData.filteredSales),
+    [filteredData.filteredSales]
+  );
+
+  const channelBreakdown = useMemo(
+    () => computeChannelBreakdown(filteredData.filteredSales),
+    [filteredData.filteredSales]
+  );
+
+  const expenseBreakdown = useMemo(
+    () => computeExpenseBreakdown(filteredData.filteredExpenses, 5),
+    [filteredData.filteredExpenses]
+  );
+
+  const recentActivity = useMemo(
+    () =>
+      buildRecentActivity(
+        filteredData.filteredSales,
+        filteredData.filteredIncomes,
+        filteredData.filteredExpenses,
+        10
+      ),
+    [filteredData]
+  );
 
   // Admin-only: total available balance from all accounts
   const totalAvailableBalance = useMemo(() => {
@@ -764,7 +682,9 @@ export default function DashboardPage() {
   }, [adjustments]);
 
   const loading =
-    loadingSales || loadingExpenses || loadingAccounts || loadingAdjustments;
+    loadingSales ||
+    loadingExpenses ||
+    (isAdmin && (loadingAccounts || loadingAdjustments));
 
   return (
     <NavLayout>
@@ -823,8 +743,32 @@ export default function DashboardPage() {
           <div className="flex justify-center items-center py-24">
             <div className="h-12 w-12 animate-spin rounded-full border-4 border-primary border-t-transparent" />
           </div>
+        ) : loadError !== null &&
+          sales.length === 0 &&
+          expenses.length === 0 &&
+          incomes.length === 0 ? (
+          <Card className="border-border shadow-sm">
+            <DataErrorState
+              error={loadError}
+              context="dashboard data"
+              variant="inline"
+              onRetry={handleRetryLoad}
+              retrying={loading}
+              className="py-16"
+            />
+          </Card>
         ) : (
           <>
+            {loadError !== null && (
+              <DataErrorState
+                error={loadError}
+                context="some dashboard data"
+                variant="banner"
+                onRetry={handleRetryLoad}
+                retrying={loading}
+                onDismiss={() => setLoadError(null)}
+              />
+            )}
             {/* KPI Cards Grid */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <Card className="border-border shadow-sm">
@@ -837,12 +781,17 @@ export default function DashboardPage() {
                 <CardContent className="space-y-1.5">
                   <div className="flex flex-col items-baseline gap-2">
                     <span className="text-2xl font-bold font-sans">
-                      Ks {(metrics.totalInflow || metrics.totalSales).toLocaleString()}
+                      Ks{" "}
+                      {(
+                        metrics.totalInflow || metrics.totalSales
+                      ).toLocaleString()}
                     </span>
                     {showCompare && (
                       <CompareBadge
                         current={metrics.totalInflow || metrics.totalSales}
-                        previous={prevMetrics.totalInflow || prevMetrics.totalSales}
+                        previous={
+                          prevMetrics.totalInflow || prevMetrics.totalSales
+                        }
                         isCurrency={true}
                         isExpense={false}
                       />
@@ -851,7 +800,9 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2 text-xs text-muted-foreground font-sans">
                     <span>Sales: Ks {metrics.totalSales.toLocaleString()}</span>
                     {metrics.totalCustomIncome > 0 && (
-                      <span>• Other: Ks {metrics.totalCustomIncome.toLocaleString()}</span>
+                      <span>
+                        · Other income: Ks {metrics.totalCustomIncome.toLocaleString()}
+                      </span>
                     )}
                   </div>
                 </CardContent>
@@ -878,14 +829,14 @@ export default function DashboardPage() {
                       />
                     )}
                   </div>
-                  <div className="flex items-center gap-3 text-xs text-muted-foreground font-sans">
+                  <div className="flex items-center flex-wrap gap-3 text-xs text-muted-foreground font-sans">
                     <span className="inline-flex items-center gap-1">
                       <span className="h-2 w-2 rounded-full bg-blue-500 inline-block" />
-                      Biz: Ks {metrics.businessExpenses.toLocaleString()}
+                      Business: Ks {metrics.businessExpenses.toLocaleString()}
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <span className="h-2 w-2 rounded-full bg-amber-500 inline-block" />
-                      Pers: Ks {metrics.personalExpenses.toLocaleString()}
+                      Personal: Ks {metrics.personalExpenses.toLocaleString()}
                     </span>
                   </div>
                 </CardContent>
@@ -915,7 +866,7 @@ export default function DashboardPage() {
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground font-sans">
-                    Sales minus spends
+                    Total inflow minus expenses
                   </p>
                 </CardContent>
               </Card>
@@ -924,7 +875,7 @@ export default function DashboardPage() {
                 <Card className="border-border shadow-sm">
                   <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
                     <CardTitle className="text-sm font-medium font-sans">
-                      Total Available Balance
+                      Available Balance
                     </CardTitle>
                     <Banknote className="h-4 w-4 text-emerald-500" />
                   </CardHeader>
@@ -935,7 +886,7 @@ export default function DashboardPage() {
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground font-sans">
-                      Sum of all account balances
+                      Across all accounts
                     </p>
                   </CardContent>
                 </Card>
@@ -943,26 +894,57 @@ export default function DashboardPage() {
                 <Card className="border-border shadow-sm">
                   <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
                     <CardTitle className="text-sm font-medium font-sans">
-                      Customers Count
+                      Profit Margin
                     </CardTitle>
-                    <Users className="h-4 w-4 text-blue-500" />
+                    <Percent
+                      className={`h-4 w-4 ${
+                        currentProfitMargin === null
+                          ? "text-muted-foreground"
+                          : currentProfitMargin >= 0
+                            ? "text-emerald-500"
+                            : "text-rose-500"
+                      }`}
+                    />
                   </CardHeader>
                   <CardContent className="space-y-1.5">
                     <div className="flex flex-col items-baseline gap-2">
-                      <span className="text-2xl font-bold font-sans">
-                        {metrics.customerCount}
+                      <span
+                        className={`text-2xl font-bold font-sans tabular-nums ${
+                          currentProfitMargin === null
+                            ? "text-muted-foreground"
+                            : currentProfitMargin >= 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
+                        }`}
+                      >
+                        {currentProfitMargin !== null
+                          ? `${currentProfitMargin.toFixed(1)}%`
+                          : "—"}
                       </span>
-                      {showCompare && (
-                        <CompareBadge
-                          current={metrics.customerCount}
-                          previous={prevMetrics.customerCount}
-                          isCurrency={false}
-                          isExpense={false}
-                        />
+                      {showCompare && profitMarginDelta !== null && (
+                        <span
+                          className={`inline-flex items-center gap-0.5 text-xs font-medium tabular-nums ${
+                            profitMarginDelta === 0
+                              ? "text-muted-foreground"
+                              : profitMarginDelta > 0
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {profitMarginDelta > 0 ? (
+                            <ArrowUp className="h-3 w-3 sm:h-3.5 sm:w-3.5 stroke-[2.5]" />
+                          ) : profitMarginDelta < 0 ? (
+                            <ArrowDown className="h-3 w-3 sm:h-3.5 sm:w-3.5 stroke-[2.5]" />
+                          ) : null}
+                          <span>
+                            {profitMarginDelta > 0 ? "+" : ""}
+                            {profitMarginDelta.toFixed(1)}% pts
+                          </span>
+                        </span>
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground font-sans">
-                      Distinct buying users
+                      Net profit ÷ total inflow
                     </p>
                   </CardContent>
                 </Card>
@@ -1238,130 +1220,506 @@ export default function DashboardPage() {
               </div>
             )}
 
-            {/* Chart and Top Selling Grid */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-              {/* Chart */}
-              <Card className="lg:col-span-2 border-border shadow-sm">
-                <CardHeader>
-                  <CardTitle className="text-md font-sans">
-                    Revenue Trend
-                  </CardTitle>
-                  <CardDescription className="text-xs font-sans">
-                    Total daily sales vs expenses breakdown.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="h-[300px] pl-0">
-                  {chartData.length === 0 ? (
-                    <div className="flex h-full items-center justify-center text-muted-foreground text-sm font-sans">
-                      No data to chart.
-                    </div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={chartData}>
-                        <XAxis
-                          dataKey="date"
-                          stroke="#888888"
-                          fontSize={11}
-                          tickLine={false}
-                          axisLine={false}
-                          tickFormatter={formatDateLabel}
-                        />
-                        <YAxis
-                          stroke="#888888"
-                          fontSize={11}
-                          tickLine={false}
-                          axisLine={false}
-                          tickFormatter={(value) =>
-                            `Ks ${value.toLocaleString()}`
-                          }
-                        />
-                        <Tooltip
-                          formatter={(value) => [
-                            `Ks ${Number(value).toLocaleString()}`,
-                          ]}
-                          labelFormatter={formatDateLabel}
-                          contentStyle={{
-                            background: "#FFFFFF",
-                            border: "1px solid #E2E8F0",
-                          }}
-                        />
-                        <Legend wrapperStyle={{ fontSize: 11 }} />
-                        <Bar
-                          dataKey="sales"
-                          name="Total Sales"
-                          fill="#10B981"
-                          radius={[4, 4, 0, 0]}
-                        />
-                        <Bar
-                          dataKey="expenses"
-                          name="Total Expenses"
-                          fill="#EF4444"
-                          radius={[4, 4, 0, 0]}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </CardContent>
-              </Card>
+            {/* User-only Quick Metrics & Public Sales Breakdown by Product & Service */}
+            {!isAdmin && (
+              <div className="space-y-6 mt-4">
+                <QuickMetricsStrip metrics={quickMetrics} />
 
-              {/* Top Selling Items */}
-              <Card className="border-border shadow-sm">
-                <CardHeader>
-                  <CardTitle className="text-md font-sans">
-                    Top Selling Items
-                  </CardTitle>
-                  <CardDescription className="text-xs font-sans font-normal">
-                    Most purchased offerings and services by volume.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="p-0">
-                  {metrics.topProducts.length === 0 ? (
-                    <div className="flex h-[200px] items-center justify-center text-muted-foreground text-sm font-sans">
-                      No items sold in this period.
-                    </div>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Item</TableHead>
-                          <TableHead className="text-center">Qty</TableHead>
-                          <TableHead className="text-right">Revenue</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {metrics.topProducts.map((p, index) => (
-                          <TableRow key={index}>
-                            <TableCell className="font-medium max-w-[160px] truncate">
-                              <div className="flex items-center gap-2">
-                                <span className="truncate">{p.name}</span>
-                                {p.category === "service" ? (
-                                  <Badge className="bg-purple-100 hover:bg-purple-100 text-purple-800 dark:bg-purple-950/40 dark:text-purple-400 border-none font-sans font-normal text-[10px] py-0 px-1.5 h-4 shrink-0">
-                                    Service
-                                  </Badge>
-                                ) : (
-                                  <Badge className="bg-blue-100 hover:bg-blue-100 text-blue-800 dark:bg-blue-950/40 dark:text-blue-400 border-none font-sans font-normal text-[10px] py-0 px-1.5 h-4 shrink-0">
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                  {/* Products (Public Sales) */}
+                  <Card className="border-border shadow-sm overflow-hidden">
+                    <CardHeader className="pb-3 flex flex-row items-start justify-between space-y-0">
+                      <div>
+                        <CardTitle className="text-md font-sans">
+                          Products Revenue
+                        </CardTitle>
+                        <CardDescription className="text-xs font-sans">
+                          Public sales income earned per product.
+                        </CardDescription>
+                      </div>
+                      <Badge
+                        variant="outline"
+                        className="border-blue-500/20 bg-blue-500/10 text-blue-700 dark:text-blue-400 font-sans text-xs tabular-nums"
+                      >
+                        Ks{" "}
+                        {metrics.salesBreakdown.totalProductNet.toLocaleString()}
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      {metrics.salesBreakdown.products.length === 0 ? (
+                        <div className="flex h-[160px] items-center justify-center text-muted-foreground text-sm font-sans px-4">
+                          No public product sales in this period.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="max-h-[320px] overflow-y-auto overflow-x-auto">
+                            <Table>
+                              <TableHeader>
+                                <TableRow className="bg-muted/30 hover:bg-muted/30">
+                                  <TableHead className="text-xs">
                                     Product
-                                  </Badge>
-                                )}
+                                  </TableHead>
+                                  <TableHead className="text-center text-xs w-[72px]">
+                                    Qty
+                                  </TableHead>
+                                  <TableHead className="text-right text-xs">
+                                    Revenue (Ks)
+                                  </TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {metrics.salesBreakdown.products.map((p) => (
+                                  <TableRow key={p.key}>
+                                    <TableCell className="font-medium max-w-[200px] truncate">
+                                      {p.name}
+                                    </TableCell>
+                                    <TableCell className="text-center tabular-nums text-muted-foreground">
+                                      {p.quantity}
+                                    </TableCell>
+                                    <TableCell className="text-right font-semibold tabular-nums">
+                                      Ks {p.revenue.toLocaleString()}
+                                    </TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </div>
+                          <div className="border-t border-border bg-muted/20 px-4 py-3 space-y-1 text-xs font-sans">
+                            <div className="flex justify-between text-muted-foreground">
+                              <span>
+                                Subtotal (
+                                {metrics.salesBreakdown.totalProductQty} qty)
+                              </span>
+                              <span className="tabular-nums">
+                                Ks{" "}
+                                {metrics.salesBreakdown.totalProductGross.toLocaleString()}
+                              </span>
+                            </div>
+                            {metrics.salesBreakdown.totalProductDiscount >
+                              0 && (
+                              <div className="flex justify-between text-destructive">
+                                <span>Discounts</span>
+                                <span className="tabular-nums">
+                                  -Ks{" "}
+                                  {metrics.salesBreakdown.totalProductDiscount.toLocaleString()}
+                                </span>
                               </div>
-                            </TableCell>
-                            <TableCell className="text-center font-sans">
-                              {p.quantity}
-                            </TableCell>
-                            <TableCell className="text-right font-bold font-sans">
-                              Ks {p.revenue.toLocaleString()}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
+                            )}
+                            <div className="flex justify-between font-semibold text-sm text-foreground pt-1 border-t border-border/60">
+                              <span>Net Product Revenue</span>
+                              <span className="tabular-nums text-emerald-600 dark:text-emerald-400">
+                                Ks{" "}
+                                {metrics.salesBreakdown.totalProductNet.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Services (Public Sales) */}
+                  <Card className="border-border shadow-sm overflow-hidden">
+                    <CardHeader className="pb-3 flex flex-row items-start justify-between space-y-0">
+                      <div>
+                        <CardTitle className="text-md font-sans">
+                          Services Revenue
+                        </CardTitle>
+                        <CardDescription className="text-xs font-sans">
+                          Collected installments vs pending balances per
+                          service.
+                        </CardDescription>
+                      </div>
+                      <Badge
+                        variant="outline"
+                        className="border-purple-500/20 bg-purple-500/10 text-purple-700 dark:text-purple-400 font-sans text-xs tabular-nums"
+                      >
+                        Ks{" "}
+                        {metrics.salesBreakdown.totalServiceCollected.toLocaleString()}
+                      </Badge>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      {metrics.salesBreakdown.services.length === 0 ? (
+                        <div className="flex h-[160px] items-center justify-center text-muted-foreground text-sm font-sans px-4">
+                          No public service sales in this period.
+                        </div>
+                      ) : (
+                        <>
+                          <div className="max-h-[320px] overflow-y-auto overflow-x-auto">
+                            <Table className="min-w-[520px]">
+                              <TableHeader>
+                                <TableRow className="bg-muted/30 hover:bg-muted/30">
+                                  <TableHead className="text-xs pl-4 pr-6 min-w-[200px]">
+                                    Service
+                                  </TableHead>
+                                  <TableHead className="text-center text-xs px-4 w-[80px] whitespace-nowrap">
+                                    Orders
+                                  </TableHead>
+                                  <TableHead className="text-right text-xs px-4 whitespace-nowrap">
+                                    Collected (Ks)
+                                  </TableHead>
+                                  <TableHead className="text-right text-xs pl-4 pr-4 whitespace-nowrap">
+                                    Pending (Ks)
+                                  </TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {metrics.salesBreakdown.services.map((s) => (
+                                  <TableRow key={s.key}>
+                                    <TableCell className="pl-4 pr-6 min-w-[200px]">
+                                      <div className="font-medium truncate max-w-[220px]">
+                                        {s.name}
+                                      </div>
+                                      <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5 whitespace-nowrap">
+                                        {s.serviceType} · Total Ks{" "}
+                                        {s.contractTotal.toLocaleString()}
+                                      </div>
+                                    </TableCell>
+                                    <TableCell className="text-center px-4 tabular-nums text-muted-foreground whitespace-nowrap">
+                                      {s.orders}
+                                    </TableCell>
+                                    <TableCell className="text-right px-4 font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                                      Ks {s.collected.toLocaleString()}
+                                    </TableCell>
+                                    <TableCell className="text-right pl-4 pr-4 tabular-nums whitespace-nowrap">
+                                      {s.pending > 0 ? (
+                                        <span className="font-medium text-amber-600 dark:text-amber-400">
+                                          Ks {s.pending.toLocaleString()}
+                                        </span>
+                                      ) : (
+                                        <span className="text-muted-foreground text-xs">
+                                          —
+                                        </span>
+                                      )}
+                                    </TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          </div>
+                          <div className="border-t border-border bg-muted/20 px-4 py-3 space-y-1 text-xs font-sans">
+                            <div className="flex justify-between text-muted-foreground">
+                              <span>
+                                Contract Total (
+                                {metrics.salesBreakdown.totalServiceOrders}{" "}
+                                {metrics.salesBreakdown.totalServiceOrders === 1
+                                  ? "order"
+                                  : "orders"}
+                                )
+                              </span>
+                              <span className="tabular-nums">
+                                Ks{" "}
+                                {metrics.salesBreakdown.totalServiceContract.toLocaleString()}
+                              </span>
+                            </div>
+                            {metrics.salesBreakdown.totalServicePending > 0 && (
+                              <div className="flex justify-between text-amber-600 dark:text-amber-400">
+                                <span>Pending Installments</span>
+                                <span className="tabular-nums">
+                                  Ks{" "}
+                                  {metrics.salesBreakdown.totalServicePending.toLocaleString()}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex justify-between font-semibold text-sm text-foreground pt-1 border-t border-border/60">
+                              <span>Total Collected</span>
+                              <span className="tabular-nums text-emerald-600 dark:text-emerald-400">
+                                Ks{" "}
+                                {metrics.salesBreakdown.totalServiceCollected.toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            )}
+
+            {/* Chart and Breakdown Grid */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+              {/* Upgraded Cash Flow Chart (Daily | Monthly + Net Profit line) */}
+              <RevenueTrendCard
+                data={chartData}
+                granularity={chartGranularity}
+                onGranularityChange={(next) =>
+                  setGranularityOverride({ filterKey, value: next })
+                }
+                includeYearInLabel={includeYearInChartLabel}
+                className="lg:col-span-2"
+              />
+
+              {profile?.role === "admin" ? (
+                /* Admin: Separated Sales Breakdown (Products vs Services) */
+                <Card className="border-border shadow-sm overflow-hidden flex flex-col">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-md font-sans">
+                      Sales Breakdown
+                    </CardTitle>
+                    <CardDescription className="text-xs font-sans font-normal">
+                      Products and installment-based services shown separately.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="p-0 flex-1 flex flex-col">
+                    <Tabs
+                      defaultValue="products"
+                      className="w-full flex-1 flex flex-col"
+                    >
+                      <div className="px-4 pb-3">
+                        <TabsList className="grid grid-cols-2 w-full">
+                          <TabsTrigger value="products" className="text-xs">
+                            Products ({metrics.salesBreakdown.products.length})
+                          </TabsTrigger>
+                          <TabsTrigger value="services" className="text-xs">
+                            Services ({metrics.salesBreakdown.services.length})
+                          </TabsTrigger>
+                        </TabsList>
+                      </div>
+
+                      <TabsContent
+                        value="products"
+                        className="mt-0 flex-1 flex flex-col"
+                      >
+                        {metrics.salesBreakdown.products.length === 0 ? (
+                          <div className="flex h-[180px] items-center justify-center text-muted-foreground text-sm font-sans px-4">
+                            No products sold in this period.
+                          </div>
+                        ) : (
+                          <>
+                            <div className="max-h-[220px] overflow-y-auto overflow-x-auto flex-1">
+                              <Table>
+                                <TableHeader>
+                                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                                    <TableHead className="text-xs">
+                                      Product
+                                    </TableHead>
+                                    <TableHead className="text-center text-xs w-[56px]">
+                                      Qty
+                                    </TableHead>
+                                    <TableHead className="text-right text-xs">
+                                      Revenue
+                                    </TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                  {metrics.salesBreakdown.products.map((p) => (
+                                    <TableRow key={p.key}>
+                                      <TableCell className="font-medium max-w-[140px] truncate text-xs">
+                                        {p.name}
+                                      </TableCell>
+                                      <TableCell className="text-center font-sans text-xs tabular-nums text-muted-foreground">
+                                        {p.quantity}
+                                      </TableCell>
+                                      <TableCell className="text-right font-semibold font-sans text-xs tabular-nums">
+                                        Ks {p.revenue.toLocaleString()}
+                                      </TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                            </div>
+                            <div className="border-t border-border bg-muted/20 px-4 py-2.5 text-xs font-sans space-y-0.5">
+                              {metrics.salesBreakdown.totalProductDiscount >
+                                0 && (
+                                <div className="flex justify-between text-destructive">
+                                  <span>Discounts</span>
+                                  <span className="tabular-nums">
+                                    -Ks{" "}
+                                    {metrics.salesBreakdown.totalProductDiscount.toLocaleString()}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="flex justify-between font-semibold text-foreground">
+                                <span>Net Total</span>
+                                <span className="tabular-nums text-emerald-600 dark:text-emerald-400">
+                                  Ks{" "}
+                                  {metrics.salesBreakdown.totalProductNet.toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </TabsContent>
+
+                      <TabsContent
+                        value="services"
+                        className="mt-0 flex-1 flex flex-col"
+                      >
+                        {metrics.salesBreakdown.services.length === 0 ? (
+                          <div className="flex h-[180px] items-center justify-center text-muted-foreground text-sm font-sans px-4">
+                            No services sold in this period.
+                          </div>
+                        ) : (
+                          <>
+                            <div className="max-h-[220px] overflow-y-auto overflow-x-auto flex-1">
+                              <Table>
+                                <TableHeader>
+                                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                                    <TableHead className="text-xs">
+                                      Service
+                                    </TableHead>
+                                    <TableHead className="text-center text-xs w-[56px]">
+                                      Orders
+                                    </TableHead>
+                                    <TableHead className="text-right text-xs">
+                                      Collected
+                                    </TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                  {metrics.salesBreakdown.services.map((s) => (
+                                    <TableRow key={s.key}>
+                                      <TableCell className="max-w-[140px]">
+                                        <div className="font-medium truncate text-xs">
+                                          {s.name}
+                                        </div>
+                                        {s.pending > 0 && (
+                                          <div className="text-[10px] text-amber-600 dark:text-amber-400 tabular-nums">
+                                            Pending Ks{" "}
+                                            {s.pending.toLocaleString()}
+                                          </div>
+                                        )}
+                                      </TableCell>
+                                      <TableCell className="text-center font-sans text-xs tabular-nums text-muted-foreground">
+                                        {s.orders}
+                                      </TableCell>
+                                      <TableCell className="text-right font-semibold font-sans text-xs tabular-nums text-emerald-600 dark:text-emerald-400">
+                                        Ks {s.collected.toLocaleString()}
+                                      </TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                            </div>
+                            <div className="border-t border-border bg-muted/20 px-4 py-2.5 text-xs font-sans space-y-0.5">
+                              {metrics.salesBreakdown.totalServicePending >
+                                0 && (
+                                <div className="flex justify-between text-amber-600 dark:text-amber-400">
+                                  <span>Pending</span>
+                                  <span className="tabular-nums">
+                                    Ks{" "}
+                                    {metrics.salesBreakdown.totalServicePending.toLocaleString()}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="flex justify-between font-semibold text-foreground">
+                                <span>Collected</span>
+                                <span className="tabular-nums text-emerald-600 dark:text-emerald-400">
+                                  Ks{" "}
+                                  {metrics.salesBreakdown.totalServiceCollected.toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </TabsContent>
+                    </Tabs>
+                  </CardContent>
+                </Card>
+              ) : (
+                /* User: Revenue Share Chart (Products vs Services) */
+                <Card className="border-border shadow-sm">
+                  <CardHeader>
+                    <CardTitle className="text-md font-sans">
+                      Revenue Share
+                    </CardTitle>
+                    <CardDescription className="text-xs font-sans font-normal">
+                      Collected public sales: Products vs Services.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="h-[300px]">
+                    {metrics.salesBreakdown.totalProductNet === 0 &&
+                    metrics.salesBreakdown.totalServiceCollected === 0 ? (
+                      <div className="flex h-full items-center justify-center text-muted-foreground text-sm font-sans">
+                        No public sales in this period.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={[
+                              {
+                                name: "Products",
+                                value: metrics.salesBreakdown.totalProductNet,
+                              },
+                              {
+                                name: "Services",
+                                value:
+                                  metrics.salesBreakdown.totalServiceCollected,
+                              },
+                            ].filter((d) => d.value > 0)}
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={55}
+                            outerRadius={90}
+                            paddingAngle={4}
+                            dataKey="value"
+                            label={({ name, percent }) =>
+                              `${name} ${((percent ?? 0) * 100).toFixed(1)}%`
+                            }
+                            labelLine={false}
+                          >
+                            {[
+                              {
+                                name: "Products",
+                                value: metrics.salesBreakdown.totalProductNet,
+                                color: "#3B82F6",
+                              },
+                              {
+                                name: "Services",
+                                value:
+                                  metrics.salesBreakdown.totalServiceCollected,
+                                color: "#8B5CF6",
+                              },
+                            ]
+                              .filter((d) => d.value > 0)
+                              .map((entry) => (
+                                <Cell key={entry.name} fill={entry.color} />
+                              ))}
+                          </Pie>
+                          <Tooltip
+                            formatter={(value) => [
+                              `Ks ${Number(value).toLocaleString()}`,
+                            ]}
+                            contentStyle={{
+                              background: "#FFFFFF",
+                              border: "1px solid #E2E8F0",
+                            }}
+                          />
+                          <Legend
+                            wrapperStyle={{ fontSize: 12 }}
+                            formatter={(value) => (
+                              <span className="font-sans text-sm">{value}</span>
+                            )}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
             </div>
 
+            {/* User-only Extended Reports, Channels, Expenses & Recent Activity */}
+            {!isAdmin && (
+              <div className="space-y-6">
+                <PendingInstallmentsCard rows={pendingInstallments} />
+
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                  <SalesByChannelCard items={channelBreakdown} />
+                  <ExpenseBreakdownCard
+                    summary={expenseBreakdown}
+                    showTopExpenses={true}
+                  />
+                </div>
+
+                <RecentActivityCard items={recentActivity} />
+              </div>
+            )}
+
             {/* Admin-only Detailed Analytics Charts */}
-            {profile?.role === "admin" && (
+            {isAdmin && (
               <div className="space-y-4 mt-6">
                 <div className="flex items-center gap-2 px-1">
                   <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider font-sans">
@@ -1394,7 +1752,7 @@ export default function DashboardPage() {
                               fontSize={11}
                               tickLine={false}
                               axisLine={false}
-                              tickFormatter={formatDateLabel}
+                              tickFormatter={formatChartLabel}
                             />
                             <YAxis
                               stroke="#888888"
@@ -1409,7 +1767,7 @@ export default function DashboardPage() {
                               formatter={(value) => [
                                 `Ks ${Number(value).toLocaleString()}`,
                               ]}
-                              labelFormatter={formatDateLabel}
+                              labelFormatter={formatChartLabel}
                               contentStyle={{
                                 background: "#FFFFFF",
                                 border: "1px solid #E2E8F0",
@@ -1465,7 +1823,7 @@ export default function DashboardPage() {
                               fontSize={11}
                               tickLine={false}
                               axisLine={false}
-                              tickFormatter={formatDateLabel}
+                              tickFormatter={formatChartLabel}
                             />
                             <YAxis
                               stroke="#888888"
@@ -1480,7 +1838,7 @@ export default function DashboardPage() {
                               formatter={(value) => [
                                 `Ks ${Number(value).toLocaleString()}`,
                               ]}
-                              labelFormatter={formatDateLabel}
+                              labelFormatter={formatChartLabel}
                               contentStyle={{
                                 background: "#FFFFFF",
                                 border: "1px solid #E2E8F0",
@@ -1538,7 +1896,7 @@ export default function DashboardPage() {
                               fontSize={11}
                               tickLine={false}
                               axisLine={false}
-                              tickFormatter={formatDateLabel}
+                              tickFormatter={formatChartLabel}
                             />
                             <YAxis
                               stroke="#888888"
@@ -1553,7 +1911,7 @@ export default function DashboardPage() {
                               formatter={(value) => [
                                 `Ks ${Number(value).toLocaleString()}`,
                               ]}
-                              labelFormatter={formatDateLabel}
+                              labelFormatter={formatChartLabel}
                               contentStyle={{
                                 background: "#FFFFFF",
                                 border: "1px solid #E2E8F0",
@@ -1585,70 +1943,7 @@ export default function DashboardPage() {
                   </Card>
 
                   {/* Expense Breakdown Pie Chart */}
-                  <Card className="border-border shadow-sm">
-                    <CardHeader>
-                      <CardTitle className="text-md font-sans">
-                        Expense Breakdown
-                      </CardTitle>
-                      <CardDescription className="text-xs font-sans">
-                        Business vs Personal expense distribution.
-                      </CardDescription>
-                    </CardHeader>
-                    <CardContent className="h-[300px]">
-                      {metrics.totalExpenses === 0 ? (
-                        <div className="flex h-full items-center justify-center text-muted-foreground text-sm font-sans">
-                          No expenses in this period.
-                        </div>
-                      ) : (
-                        <ResponsiveContainer width="100%" height="100%">
-                          <PieChart>
-                            <Pie
-                              data={[
-                                {
-                                  name: "Business",
-                                  value: metrics.businessExpenses,
-                                },
-                                {
-                                  name: "Personal",
-                                  value: metrics.personalExpenses,
-                                },
-                              ]}
-                              cx="50%"
-                              cy="50%"
-                              innerRadius={60}
-                              outerRadius={100}
-                              paddingAngle={4}
-                              dataKey="value"
-                              label={({ name, percent }) =>
-                                `${name} ${((percent ?? 0) * 100).toFixed(1)}%`
-                              }
-                              labelLine={false}
-                            >
-                              <Cell fill="#3B82F6" />
-                              <Cell fill="#F59E0B" />
-                            </Pie>
-                            <Tooltip
-                              formatter={(value) => [
-                                `Ks ${Number(value).toLocaleString()}`,
-                              ]}
-                              contentStyle={{
-                                background: "#FFFFFF",
-                                border: "1px solid #E2E8F0",
-                              }}
-                            />
-                            <Legend
-                              wrapperStyle={{ fontSize: 12 }}
-                              formatter={(value) => (
-                                <span className="font-sans text-sm">
-                                  {value}
-                                </span>
-                              )}
-                            />
-                          </PieChart>
-                        </ResponsiveContainer>
-                      )}
-                    </CardContent>
-                  </Card>
+                  <ExpenseBreakdownCard summary={expenseBreakdown} />
                 </div>
               </div>
             )}

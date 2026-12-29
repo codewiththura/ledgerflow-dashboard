@@ -36,15 +36,15 @@ export function PaginationControls({
   const toRecord = Math.min(page * pageSize, totalCount);
 
   return (
-    <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 border-t border-border bg-card font-sans text-sm">
-      <div className="flex items-center gap-2 text-muted-foreground">
-        <span>Rows per page</span>
+    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-2.5 border-t border-border bg-card text-xs">
+      <div className="flex items-center gap-2 text-muted-foreground tabular-nums">
+        <span>Rows</span>
         <Select
           value={pageSize.toString()}
           onValueChange={(val) => onPageSizeChange(parseInt(val, 10))}
           disabled={loading}
         >
-          <SelectTrigger className="w-[70px] h-8">
+          <SelectTrigger size="sm" className="w-[62px] text-xs">
             <SelectValue placeholder={pageSize.toString()} />
           </SelectTrigger>
           <SelectContent>
@@ -54,34 +54,32 @@ export function PaginationControls({
             <SelectItem value="50">50</SelectItem>
           </SelectContent>
         </Select>
-        <span className="ml-2 text-xs sm:text-sm">
-          Showing {fromRecord} - {toRecord} of {totalCount} records
+        <span className="pl-2 border-l border-border">
+          {fromRecord}–{toRecord} of {totalCount}
         </span>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1.5">
+        <span className="text-muted-foreground tabular-nums mr-1.5">
+          Page {page} of {Math.max(1, Math.ceil(totalCount / pageSize))}
+        </span>
         <Button
           variant="outline"
-          size="sm"
+          size="icon-sm"
           onClick={onPrevPage}
           disabled={page <= 1 || loading}
-          className="h-8 w-8 p-0"
+          aria-label="Previous page"
         >
-          <span className="sr-only">Previous Page</span>
-          <ChevronLeft className="h-4 w-4" />
+          <ChevronLeft className="h-3.5 w-3.5" />
         </Button>
-        <div className="text-xs sm:text-sm font-medium">
-          Page {page}
-        </div>
         <Button
           variant="outline"
-          size="sm"
+          size="icon-sm"
           onClick={onNextPage}
           disabled={!hasMore || loading}
-          className="h-8 w-8 p-0"
+          aria-label="Next page"
         >
-          <span className="sr-only">Next Page</span>
-          <ChevronRight className="h-4 w-4" />
+          <ChevronRight className="h-3.5 w-3.5" />
         </Button>
       </div>
     </div>

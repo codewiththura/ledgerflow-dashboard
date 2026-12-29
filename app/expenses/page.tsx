@@ -3,18 +3,22 @@
 import React, { useState } from "react";
 import {
   collection,
-  query,
-  where,
-  orderBy,
   doc,
-  updateDoc,
   onSnapshot,
+  orderBy,
+  query,
+  type QueryConstraint,
+  updateDoc,
+  where,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
+import { useSettings } from "@/context/settings-context";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Table,
   TableBody,
@@ -24,20 +28,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   Select,
@@ -46,20 +41,32 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { RequiredLabel } from "@/components/required-label";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DataErrorState } from "@/components/data-error-state";
+import { DateFilterBar } from "@/components/date-filter-bar";
+import { PaginationControls } from "@/components/pagination-controls";
+import { SearchInput } from "@/components/search-input";
+import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
+import { useFirestoreSearch } from "@/hooks/use-firestore-search";
+import { matchesExpenseSearch } from "@/lib/search-utils";
+import {
+  INITIAL_DATE_FILTER,
+  resolveDateRange,
+  type DateFilterValue,
+} from "@/lib/date-filter-utils";
 import {
   Account,
   createExpenseTransaction,
-  updateExpenseTransaction,
   deleteExpenseTransaction,
+  updateExpenseTransaction,
 } from "@/lib/accounts-db";
-import { Plus, Trash2, Edit } from "lucide-react";
-import { RequiredLabel } from "@/components/required-label";
-import { ConfirmDialog } from "@/components/confirm-dialog";
-import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
-import { PaginationControls } from "@/components/pagination-controls";
+import {
+  filterAccountsForRole,
+  getDefaultAccountIdForRole,
+} from "@/lib/account-access";
 import { validateExpenseInput } from "@/lib/expense-utils";
+import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 
 interface Expense {
   id: string;
@@ -75,83 +82,375 @@ interface Expense {
   accountName?: string;
 }
 
-export default function ExpensesPage() {
-  const { profile } = useAuth();
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
+interface ExpenseFormDialogProps {
+  mode: "create" | "edit";
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  expense?: Expense | null;
+  accounts: Account[];
+  defaultAccountId?: string;
+  userRole?: string;
+  userId: string;
+  onSaved: () => Promise<void>;
+}
 
-  // Accounts support
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [accountId, setAccountId] = useState("");
-  const [editAccountId, setEditAccountId] = useState("");
+function ExpenseFormDialog({
+  mode,
+  open,
+  onOpenChange,
+  expense,
+  accounts,
+  defaultAccountId,
+  userRole,
+  userId,
+  onSaved,
+}: ExpenseFormDialogProps) {
+  const isEdit = mode === "edit";
+  const isAdmin = userRole === "admin";
 
-  // Custom delete confirm state
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [expenseIdToDelete, setExpenseIdToDelete] = useState<string | null>(
-    null,
+  const [title, setTitle] = useState(isEdit ? expense?.title || "" : "");
+  const [amount, setAmount] = useState(
+    isEdit && expense ? expense.amount.toString() : ""
   );
-  const [deleting, setDeleting] = useState(false);
-
-  // Create form fields
-  const [title, setTitle] = useState("");
-  const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
-  const [note, setNote] = useState("");
+  const [accountId, setAccountId] = useState(
+    isEdit
+      ? expense?.accountId || ""
+      : getDefaultAccountIdForRole(accounts, userRole, defaultAccountId)
+  );
   const [expenseType, setExpenseType] = useState<"business" | "personal">(
-    "business",
+    isEdit ? expense?.expenseType || "business" : "business"
   );
-  const [visibility, setVisibility] = useState<"Shared" | "Only Me">("Shared");
+  const [date, setDate] = useState(
+    isEdit
+      ? expense?.date || new Date().toISOString().split("T")[0]
+      : new Date().toISOString().split("T")[0]
+  );
+  const [note, setNote] = useState(isEdit ? expense?.note || "" : "");
+  const [visibility, setVisibility] = useState<"Shared" | "Only Me">(
+    isEdit ? (expense?.shared ? "Shared" : "Only Me") : "Shared"
+  );
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Edit form fields
-  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
-  const [editTitle, setEditTitle] = useState("");
-  const [editAmount, setEditAmount] = useState("");
-  const [editDate, setEditDate] = useState("");
-  const [editNote, setEditNote] = useState("");
-  const [editExpenseType, setEditExpenseType] = useState<
-    "business" | "personal"
-  >("business");
-  const [editVisibility, setEditVisibility] = useState<"Shared" | "Only Me">(
-    "Shared",
-  );
-  const [editFormError, setEditFormError] = useState<string | null>(null);
-  const [updating, setUpdating] = useState(false);
+  const activeAccountId =
+    accountId ||
+    (!isEdit
+      ? getDefaultAccountIdForRole(accounts, userRole, defaultAccountId)
+      : "");
 
-  // Fetch dynamic accounts
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const validation = validateExpenseInput({
+      title,
+      amount,
+      accountId: activeAccountId,
+      date,
+    });
+    if (!validation.isValid) {
+      setFormError(validation.error);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (isEdit && expense) {
+        const updatedFields: Partial<Expense> = {
+          title: title.trim(),
+          amount: validation.parsedAmount,
+          date,
+          note: note.trim(),
+          expenseType,
+          accountId: activeAccountId,
+        };
+        if (isAdmin) {
+          updatedFields.shared = visibility === "Shared";
+        }
+        await updateExpenseTransaction(expense.id, updatedFields, expense);
+      } else {
+        const isShared = isAdmin ? visibility === "Shared" : true;
+        await createExpenseTransaction(
+          {
+            title: title.trim(),
+            amount: validation.parsedAmount,
+            date,
+            note: note.trim(),
+            shared: isShared,
+            createdBy: userId,
+            createdAt: new Date().toISOString(),
+            expenseType,
+          },
+          activeAccountId
+        );
+      }
+
+      onOpenChange(false);
+      await onSaved();
+    } catch (err: unknown) {
+      console.error("Error saving expense:", err);
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : isEdit
+            ? "Failed to update expense."
+            : "Failed to save expense."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="sm:max-w-[440px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+      >
+        <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+          <DialogTitle className="text-sm font-semibold">
+            {isEdit ? "Edit Expense" : "New Expense"}
+          </DialogTitle>
+        </DialogHeader>
+
+        <form
+          id="expense-form"
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+        >
+          {formError && (
+            <Alert variant="destructive" className="py-2">
+              <AlertDescription className="text-xs">
+                {formError}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="space-y-1.5">
+            <RequiredLabel htmlFor="exp-title" required>
+              Title
+            </RequiredLabel>
+            <Input
+              id="exp-title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Office rent, utilities"
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <RequiredLabel htmlFor="exp-amount" required>
+                Amount (Ks)
+              </RequiredLabel>
+              <Input
+                id="exp-amount"
+                type="number"
+                step="0.01"
+                min="0"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                placeholder="0.00"
+                className="text-right tabular-nums"
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <RequiredLabel htmlFor="exp-date" required>
+                Date
+              </RequiredLabel>
+              <Input
+                id="exp-date"
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="tabular-nums"
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <RequiredLabel htmlFor="exp-account" required>
+                Account
+              </RequiredLabel>
+              <Select value={activeAccountId} onValueChange={setAccountId}>
+                <SelectTrigger id="exp-account" className="w-full">
+                  <SelectValue
+                    placeholder={
+                      isEdit &&
+                      activeAccountId &&
+                      !accounts.some((acc) => acc.id === activeAccountId)
+                        ? "Current account (restricted)"
+                        : "Select account"
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {accounts.map((acc) => (
+                    <SelectItem key={acc.id} value={acc.id}>
+                      {acc.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <RequiredLabel htmlFor="exp-type" required>
+                Type
+              </RequiredLabel>
+              <Select
+                value={expenseType}
+                onValueChange={(val: "business" | "personal") =>
+                  setExpenseType(val)
+                }
+              >
+                <SelectTrigger id="exp-type" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="business">Business</SelectItem>
+                  <SelectItem value="personal">Personal</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <RequiredLabel htmlFor="exp-note">Note</RequiredLabel>
+            <Input
+              id="exp-note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Optional note"
+            />
+          </div>
+
+          {isAdmin && (
+            <div className="space-y-1.5">
+              <RequiredLabel htmlFor="exp-visibility" required>
+                Visibility
+              </RequiredLabel>
+              <Select
+                value={visibility}
+                onValueChange={(val: "Shared" | "Only Me") =>
+                  setVisibility(val)
+                }
+              >
+                <SelectTrigger id="exp-visibility" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Shared">Shared</SelectItem>
+                  <SelectItem value="Only Me">Only Me</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+        </form>
+
+        <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            disabled={submitting}
+            className="flex-1 sm:flex-none h-10 sm:h-7"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form="expense-form"
+            size="sm"
+            disabled={submitting}
+            className="flex-1 sm:flex-none h-10 sm:h-7"
+          >
+            {submitting
+              ? "Saving..."
+              : isEdit
+                ? "Save Changes"
+                : "Create Expense"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function ExpensesPage() {
+  const { profile } = useAuth();
+  const { defaultAccountId, formatDate } = useSettings();
+  const isAdmin = profile?.role === "admin";
+
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [expenseIdToDelete, setExpenseIdToDelete] = useState<string | null>(
+    null
+  );
+  const [deleting, setDeleting] = useState(false);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(
+    INITIAL_DATE_FILTER
+  );
+
   React.useEffect(() => {
     const q = query(collection(db, "accounts"), orderBy("name", "asc"));
-    return onSnapshot(q, (snapshot) => {
-      const list: Account[] = [];
-      snapshot.forEach((doc) => {
-        list.push({ id: doc.id, ...doc.data() } as Account);
-      });
-      setAccounts(list);
-      if (list.length > 0) {
-        setAccountId((prev) => prev || list[0].id);
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list: Account[] = [];
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as Account);
+        });
+        setAccounts(list);
+      },
+      (err) => {
+        console.warn("Accounts subscription error:", err);
+        setActionError(err);
       }
-    });
+    );
   }, []);
 
-  const createExpensesQuery = React.useCallback(() => {
-    if (!profile)
-      return query(collection(db, "expenses"), orderBy("date", "desc"));
+  const visibleAccounts = React.useMemo(
+    () => filterAccountsForRole(accounts, profile?.role, defaultAccountId),
+    [accounts, profile?.role, defaultAccountId]
+  );
 
-    if (profile.role === "admin") {
-      return query(collection(db, "expenses"), orderBy("date", "desc"));
-    } else {
-      return query(
-        collection(db, "expenses"),
-        where("shared", "==", true),
-        orderBy("date", "desc"),
-      );
+  const resolvedDateRange = React.useMemo(
+    () => resolveDateRange(dateFilter),
+    [dateFilter]
+  );
+  const filterStartDate = resolvedDateRange?.start || "";
+  const filterEndDate = resolvedDateRange?.end || "";
+  const hasDateFilter = resolvedDateRange !== null;
+
+  const createExpensesQuery = React.useCallback(() => {
+    const constraints: QueryConstraint[] = [];
+    if (profile && !isAdmin) {
+      constraints.push(where("shared", "==", true));
     }
-  }, [profile]);
+    if (filterStartDate) {
+      constraints.push(where("date", ">=", filterStartDate));
+    }
+    if (filterEndDate) {
+      constraints.push(where("date", "<=", filterEndDate));
+    }
+    constraints.push(orderBy("date", "desc"));
+    return query(collection(db, "expenses"), ...constraints);
+  }, [profile, isAdmin, filterStartDate, filterEndDate]);
 
   const {
     items: expenses,
     loading,
+    error,
     page,
     pageSize,
     setPageSize,
@@ -163,145 +462,60 @@ export default function ExpensesPage() {
   } = useFirestorePagination<Expense>(
     createExpensesQuery,
     10,
-    [profile?.role],
-    !!profile,
+    [profile?.role, filterStartDate, filterEndDate],
+    !!profile
   );
 
-  const sortedExpenses = React.useMemo(() => {
-    return [...expenses].sort((a, b) => {
+  const sortExpensesList = React.useCallback((list: Expense[]) => {
+    return [...list].sort((a, b) => {
       const dateCompare = b.date.localeCompare(a.date);
       if (dateCompare !== 0) return dateCompare;
       return (b.createdAt || "").localeCompare(a.createdAt || "");
     });
-  }, [expenses]);
+  }, []);
 
-  const handleCreateExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
+  const search = useFirestoreSearch<Expense>({
+    createQuery: createExpensesQuery,
+    matcher: matchesExpenseSearch,
+    sort: sortExpensesList,
+    deps: [profile?.role, filterStartDate, filterEndDate],
+    enabled: !!profile,
+    pageSizeDefault: 10,
+  });
 
-    const validation = validateExpenseInput({
-      title,
-      amount,
-      accountId,
-      date,
-    });
-    if (!validation.isValid) {
-      setFormError(validation.error);
-      return;
-    }
+  const sortedExpenses = React.useMemo(
+    () => sortExpensesList(expenses),
+    [expenses, sortExpensesList]
+  );
 
-    setSubmitting(true);
-    try {
-      // If admin, they choose visibility. If moderator, it defaults to "Only Me".
-      const isShared =
-        profile?.role === "admin" ? visibility === "Shared" : true;
-      await createExpenseTransaction(
-        {
-          title: title.trim(),
-          amount: validation.parsedAmount,
-          date: date,
-          note: note.trim(),
-          shared: isShared,
-          createdBy: profile?.uid || "",
-          createdAt: new Date().toISOString(),
-          expenseType: expenseType,
-        },
-        accountId,
-      );
+  const activeItems = search.isSearching ? search.items : sortedExpenses;
+  const activeLoading = search.isSearching ? search.loading : loading;
+  const activeError = search.isSearching ? search.error : error;
+  const activePage = search.isSearching ? search.page : page;
+  const activePageSize = search.isSearching ? search.pageSize : pageSize;
+  const activeTotalCount = search.isSearching ? search.totalCount : totalCount;
+  const activeHasMore = search.isSearching ? search.hasMore : hasMore;
 
-      setTitle("");
-      setAmount("");
-      setDate(new Date().toISOString().split("T")[0]);
-      setNote("");
-      setExpenseType("business");
-      setVisibility("Shared");
-      if (accounts.length > 0) {
-        setAccountId(accounts[0].id);
-      }
-      setCreateDialogOpen(false);
-      await refresh();
-    } catch (err: unknown) {
-      console.error("Error creating expense:", err);
-      setFormError(
-        err instanceof Error ? err.message : "Failed to save expense."
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const refreshAll = React.useCallback(async () => {
+    await Promise.allSettled([refresh(), search.invalidateCache()]);
+  }, [refresh, search]);
 
   const handleOpenEdit = (expense: Expense) => {
     setEditingExpense(expense);
-    setEditTitle(expense.title);
-    setEditAmount(expense.amount.toString());
-    setEditDate(expense.date);
-    setEditNote(expense.note);
-    setEditExpenseType(expense.expenseType || "business");
-    setEditVisibility(expense.shared ? "Shared" : "Only Me");
-    setEditAccountId(expense.accountId || "");
-    setEditFormError(null);
     setEditDialogOpen(true);
   };
 
-  const handleUpdateExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingExpense) return;
-
-    setEditFormError(null);
-
-    const validation = validateExpenseInput({
-      title: editTitle,
-      amount: editAmount,
-      accountId: editAccountId,
-      date: editDate,
-    });
-    if (!validation.isValid) {
-      setEditFormError(validation.error);
-      return;
-    }
-
-    setUpdating(true);
-    try {
-      const updatedFields: Partial<Expense> = {
-        title: editTitle.trim(),
-        amount: validation.parsedAmount,
-        date: editDate,
-        note: editNote.trim(),
-        expenseType: editExpenseType,
-        accountId: editAccountId,
-      };
-
-      if (profile?.role === "admin") {
-        updatedFields.shared = editVisibility === "Shared";
-      }
-
-      await updateExpenseTransaction(
-        editingExpense.id,
-        updatedFields,
-        editingExpense,
-      );
-      setEditDialogOpen(false);
-      setEditingExpense(null);
-      await refresh();
-    } catch (err: unknown) {
-      console.error("Error updating expense:", err);
-      setEditFormError(
-        err instanceof Error ? err.message : "Failed to update expense."
-      );
-    } finally {
-      setUpdating(false);
-    }
-  };
-
   const handleToggleVisibility = async (expense: Expense) => {
-    if (profile?.role !== "admin") return;
+    if (!isAdmin) return;
+    setActionError(null);
     try {
       await updateDoc(doc(db, "expenses", expense.id), {
         shared: !expense.shared,
       });
-      await refresh();
+      await refreshAll();
     } catch (err) {
-      console.error("Error toggling expense visibility:", err);
+      console.warn("Error toggling expense visibility:", err);
+      setActionError(err);
     }
   };
 
@@ -312,455 +526,295 @@ export default function ExpensesPage() {
 
   const handleConfirmDelete = async () => {
     if (!expenseIdToDelete) return;
-    const expenseData = expenses.find((e) => e.id === expenseIdToDelete);
+    const expenseData = activeItems.find((e) => e.id === expenseIdToDelete);
     if (!expenseData) return;
 
     setDeleting(true);
+    setActionError(null);
     try {
       await deleteExpenseTransaction(expenseIdToDelete, expenseData);
       setDeleteConfirmOpen(false);
       setExpenseIdToDelete(null);
-      await refresh();
+      await refreshAll();
     } catch (err) {
-      console.error("Error deleting expense:", err);
+      console.warn("Error deleting expense:", err);
+      setActionError(err);
+      setDeleteConfirmOpen(false);
     } finally {
       setDeleting(false);
     }
   };
 
+  const colCount = isAdmin ? 8 : 7;
+
   return (
     <NavLayout>
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold font-sans tracking-tight">
-              Expenses Log
-            </h2>
-            <p className="text-sm text-muted-foreground font-sans">
-              Track business operational costs and spending.
-            </p>
+      <div className="space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+            <SearchInput
+              value={search.searchInput}
+              onChange={search.setSearchInput}
+              onClear={search.clearSearch}
+              loading={search.loading}
+              placeholder="Search expenses, note, account..."
+            />
+            <DateFilterBar value={dateFilter} onChange={setDateFilter} />
+            <div className="text-xs text-muted-foreground tabular-nums whitespace-nowrap px-1">
+              {search.isSearching
+                ? `${activeTotalCount} matching ${activeTotalCount === 1 ? "expense" : "expenses"}`
+                : `${totalCount} ${totalCount === 1 ? "expense" : "expenses"}`}
+            </div>
           </div>
-
-          <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-            <DialogTrigger asChild>
-              <Button className="flex items-center gap-2">
-                <Plus className="h-4 w-4" /> Add Expense
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="w-[95vw] sm:max-w-[425px] max-h-[90vh] overflow-y-auto">
-              <DialogHeader>
-                <DialogTitle>Add New Expense</DialogTitle>
-                <DialogDescription>
-                  Enter spend details below.
-                </DialogDescription>
-              </DialogHeader>
-              <form onSubmit={handleCreateExpense} className="space-y-4 py-4">
-                {formError && (
-                  <Alert variant="destructive">
-                    <AlertTitle>Error</AlertTitle>
-                    <AlertDescription>{formError}</AlertDescription>
-                  </Alert>
-                )}
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="title" required>
-                    Expense Title
-                  </RequiredLabel>
-                  <Input
-                    id="title"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="E.g. Office rent, utilities"
-                    required
-                  />
-                </div>
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="amount" required>
-                    Amount
-                  </RequiredLabel>
-                  <Input
-                    id="amount"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    placeholder="0.00"
-                    required
-                  />
-                </div>
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="accountId" required>
-                    Payment Account
-                  </RequiredLabel>
-                  <Select value={accountId} onValueChange={setAccountId}>
-                    <SelectTrigger id="accountId">
-                      <SelectValue placeholder="Select payment account" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {accounts.map((acc) => (
-                        <SelectItem key={acc.id} value={acc.id}>
-                          {acc.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="expenseType" required>
-                    Expense Type
-                  </RequiredLabel>
-                  <Select
-                    value={expenseType}
-                    onValueChange={(val: "business" | "personal") =>
-                      setExpenseType(val)
-                    }
-                  >
-                    <SelectTrigger id="expenseType">
-                      <SelectValue placeholder="Select type" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="business">Business</SelectItem>
-                      <SelectItem value="personal">Personal</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="date" required>
-                    Date
-                  </RequiredLabel>
-                  <Input
-                    id="date"
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    required
-                  />
-                </div>
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="note">Notes (Optional)</RequiredLabel>
-                  <Input
-                    id="note"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Additional details"
-                  />
-                </div>
-                {profile?.role === "admin" && (
-                  <div className="space-y-2">
-                    <RequiredLabel htmlFor="visibility" required>
-                      Visibility
-                    </RequiredLabel>
-                    <Select
-                      value={visibility}
-                      onValueChange={(val: "Shared" | "Only Me") =>
-                        setVisibility(val)
-                      }
-                    >
-                      <SelectTrigger id="visibility">
-                        <SelectValue placeholder="Select visibility" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="Shared">Shared</SelectItem>
-                        <SelectItem value="Only Me">Only Me</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-                <DialogFooter className="pt-4">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setCreateDialogOpen(false)}
-                    disabled={submitting}
-                  >
-                    Cancel
-                  </Button>
-                  <Button type="submit" disabled={submitting}>
-                    {submitting ? "Saving..." : "Save Expense"}
-                  </Button>
-                </DialogFooter>
-              </form>
-            </DialogContent>
-          </Dialog>
+          <Button size="sm" onClick={() => setCreateDialogOpen(true)} className="shrink-0">
+            <Plus className="h-3.5 w-3.5" />
+            New Expense
+          </Button>
         </div>
 
-        <Card className="border border-border shadow-sm">
-          <CardHeader className="p-4 sm:p-6 border-b border-border">
-            <CardTitle className="text-md font-bold font-sans">
-              Expenses List
-            </CardTitle>
-            <CardDescription className="text-xs font-sans">
-              {totalCount} expenses logged.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            {loading ? (
-              <div className="flex justify-center items-center py-12">
-                <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-              </div>
-            ) : sortedExpenses.length === 0 ? (
-              <div className="text-center py-12 text-muted-foreground font-sans text-sm">
-                No expenses logged. Add an expense to get started.
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Date</TableHead>
-                    <TableHead>Title</TableHead>
-                    <TableHead>Type</TableHead>
-                    <TableHead>Notes</TableHead>
-                    <TableHead>Account</TableHead>
-                    <TableHead className="text-right">Amount</TableHead>
-                    {profile?.role === "admin" && (
-                      <TableHead className="text-center">Visibility</TableHead>
-                    )}
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {sortedExpenses.map((expense) => (
-                    <TableRow key={expense.id}>
-                      <TableCell className="whitespace-nowrap">
-                        {expense.date}
-                      </TableCell>
-                      <TableCell className="font-medium">
-                        {expense.title}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
+        {actionError !== null && (
+          <DataErrorState
+            error={actionError}
+            context="expenses data"
+            variant="banner"
+            onDismiss={() => setActionError(null)}
+          />
+        )}
+
+        <div className="rounded-lg border border-border bg-card overflow-hidden">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/30 hover:bg-muted/30">
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[108px]">
+                  Date
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                  Title
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[100px]">
+                  Type
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                  Note
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                  Account
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                  Amount
+                </TableHead>
+                {isAdmin && (
+                  <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-center w-[96px]">
+                    Visibility
+                  </TableHead>
+                )}
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[80px]">
+                  Actions
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {activeLoading ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell
+                    colSpan={colCount}
+                    className="h-32 text-center text-xs text-muted-foreground"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
+                    {search.isSearching
+                      ? "Searching expenses..."
+                      : "Loading expenses..."}
+                  </TableCell>
+                </TableRow>
+              ) : activeError ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={colCount} className="p-0">
+                    <DataErrorState
+                      error={activeError}
+                      context="expenses"
+                      variant="inline"
+                      onRetry={() =>
+                        void (search.isSearching ? search.retry() : refresh())
+                      }
+                      retrying={activeLoading}
+                    />
+                  </TableCell>
+                </TableRow>
+              ) : activeItems.length === 0 ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell
+                    colSpan={colCount}
+                    className="h-32 text-center text-xs text-muted-foreground"
+                  >
+                    {search.isSearching || hasDateFilter ? (
+                      <div className="flex flex-col items-center gap-2">
+                        <span>
+                          {search.isSearching && hasDateFilter
+                            ? `No expenses found matching "${search.debouncedQuery}" in the selected date range.`
+                            : search.isSearching
+                              ? `No expenses found matching "${search.debouncedQuery}".`
+                              : "No expenses logged in the selected date range."}
+                        </span>
+                        <Button
                           variant="outline"
-                          className={
-                            expense.expenseType === "personal"
-                              ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/20 dark:text-amber-400 dark:border-amber-900/50"
-                              : "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/20 dark:text-blue-400 dark:border-blue-900/50"
-                          }
+                          size="xs"
+                          onClick={() => {
+                            search.clearSearch();
+                            setDateFilter(INITIAL_DATE_FILTER);
+                          }}
                         >
-                          {expense.expenseType
-                            ? expense.expenseType.charAt(0).toUpperCase() +
-                              expense.expenseType.slice(1)
-                            : "Business"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-muted-foreground text-sm max-w-[200px] truncate">
-                        {expense.note || "-"}
-                      </TableCell>
-                      <TableCell className="font-sans font-medium text-xs text-muted-foreground">
-                        {expense.accountName || "-"}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        Ks {expense.amount.toLocaleString()}
-                      </TableCell>
-                      {profile?.role === "admin" && (
-                        <TableCell className="text-center">
-                          <button
-                            onClick={() => handleToggleVisibility(expense)}
-                            className="focus:outline-none"
-                            title="Click to toggle visibility"
-                          >
-                            {expense.shared ? (
-                              <Badge className="bg-green-100 hover:bg-green-200 text-green-800 dark:bg-green-950/30 dark:text-green-400 border-none font-sans font-normal cursor-pointer">
-                                Shared
-                              </Badge>
-                            ) : (
-                              <Badge className="bg-zinc-100 hover:bg-zinc-200 text-zinc-800 dark:bg-zinc-950/30 dark:text-zinc-400 border-none font-sans font-normal cursor-pointer">
-                                Only Me
-                              </Badge>
-                            )}
-                          </button>
-                        </TableCell>
-                      )}
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            onClick={() => handleOpenEdit(expense)}
-                            size="icon"
+                          {search.isSearching && hasDateFilter
+                            ? "Clear filters"
+                            : search.isSearching
+                              ? "Clear search"
+                              : "Clear date filter"}
+                        </Button>
+                      </div>
+                    ) : (
+                      "No expenses logged."
+                    )}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                activeItems.map((expense) => (
+                  <TableRow key={expense.id}>
+                    <TableCell className="px-3 py-2 text-[13px] text-muted-foreground tabular-nums whitespace-nowrap">
+                      {formatDate(expense.date)}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-[13px] font-medium">
+                      {expense.title}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <Badge
+                        variant="outline"
+                        className={
+                          expense.expenseType === "personal"
+                            ? "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                            : "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium text-muted-foreground"
+                        }
+                      >
+                        {expense.expenseType === "personal"
+                          ? "Personal"
+                          : "Business"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell
+                      className="px-3 py-2 text-[13px] text-muted-foreground max-w-[220px] truncate"
+                      title={expense.note || undefined}
+                    >
+                      {expense.note || "—"}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-[13px] text-muted-foreground">
+                      {expense.accountName || "—"}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-[13px] font-medium text-right tabular-nums">
+                      Ks {expense.amount.toLocaleString()}
+                    </TableCell>
+                    {isAdmin && (
+                      <TableCell className="px-3 py-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleVisibility(expense)}
+                          className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+                          title="Toggle visibility"
+                        >
+                          <Badge
                             variant="outline"
-                            className="h-8 w-8 text-primary border-border"
-                            title="Edit Expense"
+                            className={
+                              expense.shared
+                                ? "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                                : "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-border bg-muted text-muted-foreground"
+                            }
                           >
-                            <Edit className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            onClick={() => triggerDelete(expense.id)}
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8 text-destructive hover:bg-destructive/10 border-destructive/20"
-                            title="Delete Expense"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
+                            {expense.shared ? "Shared" : "Only Me"}
+                          </Badge>
+                        </button>
                       </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-          {!loading && sortedExpenses.length > 0 && (
+                    )}
+                    <TableCell className="px-3 py-2 text-right">
+                      <div className="flex justify-end items-center gap-0.5">
+                        <Button
+                          onClick={() => handleOpenEdit(expense)}
+                          size="icon-sm"
+                          variant="ghost"
+                          className="text-muted-foreground hover:text-foreground"
+                          title="Edit expense"
+                          aria-label="Edit expense"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          onClick={() => triggerDelete(expense.id)}
+                          size="icon-sm"
+                          variant="ghost"
+                          className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                          title="Delete expense"
+                          aria-label="Delete expense"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+
+          {!activeLoading && !activeError && activeItems.length > 0 && (
             <PaginationControls
-              page={page}
-              pageSize={pageSize}
-              totalCount={totalCount}
-              onPageSizeChange={setPageSize}
-              onPrevPage={prevPage}
-              onNextPage={nextPage}
-              hasMore={hasMore}
-              loading={loading}
+              page={activePage}
+              pageSize={activePageSize}
+              totalCount={activeTotalCount}
+              onPageSizeChange={
+                search.isSearching ? search.setPageSize : setPageSize
+              }
+              onPrevPage={search.isSearching ? search.prevPage : prevPage}
+              onNextPage={search.isSearching ? search.nextPage : nextPage}
+              hasMore={activeHasMore}
+              loading={activeLoading}
             />
           )}
-        </Card>
+        </div>
       </div>
 
-      {/* Edit Expense Dialog */}
-      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-        <DialogContent className="w-[95vw] sm:max-w-[425px] max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Edit Expense</DialogTitle>
-            <DialogDescription>
-              Update the details of this expense.
-            </DialogDescription>
-          </DialogHeader>
-          {editingExpense && (
-            <form onSubmit={handleUpdateExpense} className="space-y-4 py-4">
-              {editFormError && (
-                <Alert variant="destructive">
-                  <AlertTitle>Error</AlertTitle>
-                  <AlertDescription>{editFormError}</AlertDescription>
-                </Alert>
-              )}
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-title" required>
-                  Expense Title
-                </RequiredLabel>
-                <Input
-                  id="edit-title"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  placeholder="E.g. Office rent, utilities"
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-amount" required>
-                  Amount
-                </RequiredLabel>
-                <Input
-                  id="edit-amount"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={editAmount}
-                  onChange={(e) => setEditAmount(e.target.value)}
-                  placeholder="0.00"
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-accountId" required>
-                  Payment Account
-                </RequiredLabel>
-                <Select value={editAccountId} onValueChange={setEditAccountId}>
-                  <SelectTrigger id="edit-accountId">
-                    <SelectValue placeholder="Select payment account" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {accounts.map((acc) => (
-                      <SelectItem key={acc.id} value={acc.id}>
-                        {acc.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-expenseType" required>
-                  Expense Type
-                </RequiredLabel>
-                <Select
-                  value={editExpenseType}
-                  onValueChange={(val: "business" | "personal") =>
-                    setEditExpenseType(val)
-                  }
-                >
-                  <SelectTrigger id="edit-expenseType">
-                    <SelectValue placeholder="Select type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="business">Business</SelectItem>
-                    <SelectItem value="personal">Personal</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-date" required>
-                  Date
-                </RequiredLabel>
-                <Input
-                  id="edit-date"
-                  type="date"
-                  value={editDate}
-                  onChange={(e) => setEditDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-note">
-                  Notes (Optional)
-                </RequiredLabel>
-                <Input
-                  id="edit-note"
-                  value={editNote}
-                  onChange={(e) => setEditNote(e.target.value)}
-                  placeholder="Additional details"
-                />
-              </div>
-              {profile?.role === "admin" && (
-                <div className="space-y-2">
-                  <RequiredLabel htmlFor="edit-visibility" required>
-                    Visibility
-                  </RequiredLabel>
-                  <Select
-                    value={editVisibility}
-                    onValueChange={(val: "Shared" | "Only Me") =>
-                      setEditVisibility(val)
-                    }
-                  >
-                    <SelectTrigger id="edit-visibility">
-                      <SelectValue placeholder="Select visibility" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Shared">Shared</SelectItem>
-                      <SelectItem value="Only Me">Only Me</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              <DialogFooter className="pt-4">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setEditDialogOpen(false)}
-                  disabled={updating}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={updating}>
-                  {updating ? "Saving..." : "Save Changes"}
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      {createDialogOpen && (
+        <ExpenseFormDialog
+          key="create-expense"
+          mode="create"
+          open={createDialogOpen}
+          onOpenChange={setCreateDialogOpen}
+          accounts={visibleAccounts}
+          defaultAccountId={defaultAccountId}
+          userRole={profile?.role}
+          userId={profile?.uid || ""}
+          onSaved={refreshAll}
+        />
+      )}
 
-      {/* Custom ConfirmDialog for delete action */}
+      {editDialogOpen && editingExpense && (
+        <ExpenseFormDialog
+          key={editingExpense.id}
+          mode="edit"
+          expense={editingExpense}
+          open={editDialogOpen}
+          onOpenChange={(open) => {
+            setEditDialogOpen(open);
+            if (!open) setEditingExpense(null);
+          }}
+          accounts={visibleAccounts}
+          defaultAccountId={defaultAccountId}
+          userRole={profile?.role}
+          userId={profile?.uid || ""}
+          onSaved={refreshAll}
+        />
+      )}
+
       <ConfirmDialog
         open={deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}
         title="Delete Expense"
-        description="Are you sure you want to permanently delete this expense log? This action cannot be undone."
+        description="This expense record will be permanently deleted. This action cannot be undone."
         onConfirm={handleConfirmDelete}
         loading={deleting}
       />

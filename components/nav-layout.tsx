@@ -12,6 +12,7 @@ import {
   CreditCard,
   Wallet,
   Users,
+  Settings,
   LogOut,
   Menu,
   X,
@@ -57,6 +58,8 @@ export const NavLayout = ({ children }: { children: React.ReactNode }) => {
     navigation.push({ name: "Accounts", href: "/accounts", icon: Wallet });
     navigation.push({ name: "Users", href: "/users", icon: Users });
   }
+
+  navigation.push({ name: "Settings", href: "/settings", icon: Settings });
 
   const isActive = (href: string) => {
     return pathname === href || pathname.startsWith(href + "/");
@@ -125,11 +128,12 @@ export const NavLayout = ({ children }: { children: React.ReactNode }) => {
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
-              size="icon"
-              className="md:hidden"
+              size="icon-sm"
+              className="md:hidden shrink-0"
               onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open menu"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="size-4" />
             </Button>
             <h1 className="text-lg font-semibold md:text-xl font-sans capitalize">
               {navigation.find((item) => isActive(item.href))?.name || "App"}
@@ -163,23 +167,33 @@ export const NavLayout = ({ children }: { children: React.ReactNode }) => {
       )}
 
       {/* Mobile Drawer Sidebar */}
-      <div
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-card border-r border-border flex flex-col transition-transform duration-300 md:hidden ${mobileMenuOpen ? "translate-x-0" : "-translate-x-full"
+      <aside
+        aria-hidden={!mobileMenuOpen}
+        className={`fixed inset-y-0 left-0 z-50 w-64 max-w-[85vw] bg-card border-r border-border flex flex-col transition-transform duration-200 md:hidden ${mobileMenuOpen
+            ? "translate-x-0 visible"
+            : "-translate-x-full invisible pointer-events-none"
           }`}
       >
-        <div className="flex h-16 items-center justify-between px-6 border-b border-border">
-          <div className="flex items-center gap-2">
-            <span className="text-lg font-bold font-sans tracking-tight">LedgerFlow</span>
-            <span className="text-xs uppercase bg-primary/10 text-primary px-2 py-0.5 rounded font-medium">
-              {profile?.role}
+        <div className="flex h-16 shrink-0 items-center justify-between gap-2 px-4 border-b border-border">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base font-bold tracking-tight truncate">
+              LedgerFlow
             </span>
+            {profile?.role && (
+              <span className="shrink-0 text-[10px] uppercase bg-primary/10 text-primary px-1.5 py-0.5 rounded font-medium leading-none">
+                {profile.role}
+              </span>
+            )}
           </div>
           <Button
+            type="button"
             variant="ghost"
-            size="icon"
+            size="icon-sm"
+            className="shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close menu"
           >
-            <X className="h-5 w-5" />
+            <X className="size-4" />
           </Button>
         </div>
         <div className="flex flex-1 flex-col overflow-y-auto px-4 py-4 space-y-1">
@@ -223,7 +237,7 @@ export const NavLayout = ({ children }: { children: React.ReactNode }) => {
             Log Out
           </Button>
         </div>
-      </div>
+      </aside>
     </div>
   );
 };

@@ -1,32 +1,55 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { 
-  collection, 
-  addDoc, 
-  query, 
-  orderBy, 
-  doc, 
-  updateDoc, 
+import React, { useEffect, useState } from "react";
+import {
+  addDoc,
+  collection,
   deleteDoc,
-  onSnapshot
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  updateDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Plus, Trash2, Edit } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { RequiredLabel } from "@/components/required-label";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
+import { DataErrorState } from "@/components/data-error-state";
 import { PaginationControls } from "@/components/pagination-controls";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SearchInput } from "@/components/search-input";
+import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
+import { useFirestoreSearch } from "@/hooks/use-firestore-search";
+import { matchesProductSearch } from "@/lib/search-utils";
+import { Loader2, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 
 interface Product {
   id: string;
@@ -37,113 +60,43 @@ interface Product {
   createdAt: string;
 }
 
-export default function ProductsPage() {
-  const { profile } = useAuth();
-  const [createDialogOpen, setCreateDialogOpen] = useState(false);
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
-  
-  // Categories states
-  const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
-  const [manageCategoriesOpen, setManageCategoriesOpen] = useState(false);
-  const [newCategoryName, setNewCategoryName] = useState("");
-  const [categoryError, setCategoryError] = useState<string | null>(null);
-  const [savingCategory, setSavingCategory] = useState(false);
+interface CategoryItem {
+  id: string;
+  name: string;
+}
 
-  // Custom delete confirm state
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [productIdToDelete, setProductIdToDelete] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
+interface ProductFormDialogProps {
+  mode: "create" | "edit";
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  product?: Product | null;
+  categories: CategoryItem[];
+  userId: string;
+  onSaved: () => Promise<void>;
+}
 
-  // Create form fields
-  const [name, setName] = useState("");
-  const [price, setPrice] = useState("");
-  const [category, setCategory] = useState("");
+function ProductFormDialog({
+  mode,
+  open,
+  onOpenChange,
+  product,
+  categories,
+  userId,
+  onSaved,
+}: ProductFormDialogProps) {
+  const isEdit = mode === "edit";
+
+  const [name, setName] = useState(isEdit ? product?.name || "" : "");
+  const [price, setPrice] = useState(
+    isEdit && product ? product.price.toString() : ""
+  );
+  const [category, setCategory] = useState(
+    isEdit ? product?.category || "" : ""
+  );
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Edit form fields
-  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editPrice, setEditPrice] = useState("");
-  const [editCategory, setEditCategory] = useState("");
-  const [editFormError, setEditFormError] = useState<string | null>(null);
-  const [updating, setUpdating] = useState(false);
-
-  // Predefined categories real-time listener
-  useEffect(() => {
-    if (!profile) return;
-    const q = query(collection(db, "categories"), orderBy("name", "asc"));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const list: { id: string; name: string }[] = [];
-      snapshot.forEach((doc) => {
-        const data = doc.data();
-        list.push({
-          id: doc.id,
-          name: data.name
-        });
-      });
-      setCategories(list);
-    }, (err) => {
-      console.error("Categories subscription error:", err);
-    });
-    return () => unsubscribe();
-  }, [profile]);
-
-  const handleAddCategory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCategoryError(null);
-    if (!newCategoryName.trim()) {
-      setCategoryError("Category name is required.");
-      return;
-    }
-
-    setSavingCategory(true);
-    try {
-      await addDoc(collection(db, "categories"), {
-        name: newCategoryName.trim(),
-        createdBy: profile?.uid || "",
-        createdAt: new Date().toISOString()
-      });
-      setNewCategoryName("");
-    } catch (err) {
-      console.error("Error creating category:", err);
-      setCategoryError("Failed to save category.");
-    } finally {
-      setSavingCategory(false);
-    }
-  };
-
-  const handleDeleteCategory = async (id: string) => {
-    try {
-      await deleteDoc(doc(db, "categories", id));
-    } catch (err) {
-      console.error("Error deleting category:", err);
-    }
-  };
-
-  const createProductsQuery = React.useCallback(() => {
-    return query(collection(db, "products"), orderBy("createdAt", "desc"));
-  }, []);
-
-  const {
-    items: products,
-    loading,
-    page,
-    pageSize,
-    setPageSize,
-    totalCount,
-    hasMore,
-    nextPage,
-    prevPage,
-    refresh
-  } = useFirestorePagination<Product>(
-    createProductsQuery,
-    10,
-    [],
-    !!profile
-  );
-
-  const handleCreateProduct = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     const parsedPrice = parseFloat(price);
@@ -157,80 +110,365 @@ export default function ProductsPage() {
       return;
     }
     if (isNaN(parsedPrice) || parsedPrice <= 0) {
-      setFormError("Price must be a valid positive number.");
+      setFormError("Price must be a positive number.");
       return;
     }
 
     setSubmitting(true);
     try {
-      await addDoc(collection(db, "products"), {
-        name: name.trim(),
-        price: parsedPrice,
-        category: category.trim(),
-        createdBy: profile?.uid || "",
-        createdAt: new Date().toISOString(),
-      });
-      
-      setName("");
-      setPrice("");
-      setCategory("");
-      setCreateDialogOpen(false);
-      await refresh();
+      if (isEdit && product) {
+        await updateDoc(doc(db, "products", product.id), {
+          name: name.trim(),
+          price: parsedPrice,
+          category: category.trim(),
+        });
+      } else {
+        await addDoc(collection(db, "products"), {
+          name: name.trim(),
+          price: parsedPrice,
+          category: category.trim(),
+          createdBy: userId,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      onOpenChange(false);
+      await onSaved();
     } catch (err) {
-      console.error("Error creating product:", err);
-      setFormError("Failed to save product.");
+      console.error("Error saving product:", err);
+      setFormError(
+        isEdit ? "Failed to update product." : "Failed to save product."
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleOpenEdit = (product: Product) => {
-    setEditingProduct(product);
-    setEditName(product.name);
-    setEditPrice(product.price.toString());
-    setEditCategory(product.category);
-    setEditFormError(null);
-    setEditDialogOpen(true);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="sm:max-w-[420px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+      >
+        <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+          <DialogTitle className="text-sm font-semibold">
+            {isEdit ? "Edit Product" : "New Product"}
+          </DialogTitle>
+        </DialogHeader>
+
+        <form
+          id="product-form"
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+        >
+          {formError && (
+            <Alert variant="destructive" className="py-2">
+              <AlertDescription className="text-xs">
+                {formError}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="space-y-1.5">
+            <RequiredLabel htmlFor="prod-name" required>
+              Name
+            </RequiredLabel>
+            <Input
+              id="prod-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Product name"
+              required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <RequiredLabel htmlFor="prod-category" required>
+              Category
+            </RequiredLabel>
+            {categories.length === 0 ? (
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                Add a category first via Categories.
+              </div>
+            ) : (
+              <Select value={category} onValueChange={setCategory}>
+                <SelectTrigger id="prod-category" className="w-full">
+                  <SelectValue placeholder="Select category" />
+                </SelectTrigger>
+                <SelectContent>
+                  {categories.map((cat) => (
+                    <SelectItem key={cat.id} value={cat.name}>
+                      {cat.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <RequiredLabel htmlFor="prod-price" required>
+              Standard Price (Ks)
+            </RequiredLabel>
+            <Input
+              id="prod-price"
+              type="number"
+              step="0.01"
+              min="0"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="0.00"
+              className="text-right tabular-nums"
+              required
+            />
+          </div>
+        </form>
+
+        <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenChange(false)}
+            disabled={submitting}
+            className="flex-1 sm:flex-none h-10 sm:h-7"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form="product-form"
+            size="sm"
+            disabled={submitting || categories.length === 0}
+            className="flex-1 sm:flex-none h-10 sm:h-7"
+          >
+            {submitting
+              ? "Saving..."
+              : isEdit
+                ? "Save Changes"
+                : "Create Product"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface ManageCategoriesDialogProps {
+  categories: CategoryItem[];
+  userId: string;
+}
+
+function ManageCategoriesDialog({
+  categories,
+  userId,
+}: ManageCategoriesDialogProps) {
+  const [open, setOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!newCategoryName.trim()) {
+      setError("Category name is required.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await addDoc(collection(db, "categories"), {
+        name: newCategoryName.trim(),
+        createdBy: userId,
+        createdAt: new Date().toISOString(),
+      });
+      setNewCategoryName("");
+    } catch (err) {
+      console.error("Error creating category:", err);
+      setError("Failed to save category.");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleUpdateProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingProduct) return;
-    
-    setEditFormError(null);
-    const parsedPrice = parseFloat(editPrice);
-
-    if (!editName.trim()) {
-      setEditFormError("Product name is required.");
-      return;
-    }
-    if (!editCategory.trim()) {
-      setEditFormError("Category is required.");
-      return;
-    }
-    if (isNaN(parsedPrice) || parsedPrice <= 0) {
-      setEditFormError("Price must be a valid positive number.");
-      return;
-    }
-
-    setUpdating(true);
+  const handleDelete = async (id: string) => {
     try {
-      const updatedFields = {
-        name: editName.trim(),
-        price: parsedPrice,
-        category: editCategory.trim(),
-      };
-      
-      await updateDoc(doc(db, "products", editingProduct.id), updatedFields);
-      setEditDialogOpen(false);
-      setEditingProduct(null);
-      await refresh();
+      await deleteDoc(doc(db, "categories", id));
     } catch (err) {
-      console.error("Error updating product:", err);
-      setEditFormError("Failed to update product.");
-    } finally {
-      setUpdating(false);
+      console.error("Error deleting category:", err);
     }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm">
+          <Tag className="h-3.5 w-3.5" />
+          Categories
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        aria-describedby={undefined}
+        className="sm:max-w-[420px] p-0 gap-0 overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[85vh]"
+      >
+        <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+          <DialogTitle className="text-sm font-semibold">
+            Manage Categories
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4">
+          {error && (
+            <Alert variant="destructive" className="py-2">
+              <AlertDescription className="text-xs">{error}</AlertDescription>
+            </Alert>
+          )}
+
+          <form onSubmit={handleAdd} className="flex items-end gap-2">
+            <div className="flex-1 space-y-1.5">
+              <RequiredLabel htmlFor="cat-name" required>
+                Name
+              </RequiredLabel>
+              <Input
+                id="cat-name"
+                placeholder="Category name"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                required
+              />
+            </div>
+            <Button type="submit" disabled={saving} className="h-10 sm:h-8">
+              <Plus className="h-3.5 w-3.5" />
+              {saving ? "Adding" : "Add"}
+            </Button>
+          </form>
+
+          <div className="border-t border-border pt-3">
+            <div className="text-xs font-medium text-muted-foreground mb-2">
+              Saved ({categories.length})
+            </div>
+            {categories.length === 0 ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                No categories saved.
+              </div>
+            ) : (
+              <div className="divide-y divide-border border border-border rounded-md max-h-[240px] overflow-y-auto">
+                {categories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="flex items-center justify-between px-3 py-2 text-[13px]"
+                  >
+                    <span className="font-medium truncate pr-2">
+                      {cat.name}
+                    </span>
+                    <Button
+                      type="button"
+                      onClick={() => handleDelete(cat.id)}
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 shrink-0"
+                      aria-label={`Delete ${cat.name}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end">
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full sm:w-auto h-10 sm:h-7"
+            onClick={() => setOpen(false)}
+          >
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function ProductsPage() {
+  const { profile } = useAuth();
+  const isAdmin = profile?.role === "admin";
+
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [productIdToDelete, setProductIdToDelete] = useState<string | null>(
+    null
+  );
+  const [deleting, setDeleting] = useState(false);
+  const [actionError, setActionError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (!profile) return;
+    const q = query(collection(db, "categories"), orderBy("name", "asc"));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list: CategoryItem[] = [];
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, name: d.data().name });
+        });
+        setCategories(list);
+      },
+      (err) => {
+        console.warn("Categories subscription error:", err);
+        setActionError(err);
+      }
+    );
+  }, [profile]);
+
+  const createProductsQuery = React.useCallback(() => {
+    return query(collection(db, "products"), orderBy("createdAt", "desc"));
+  }, []);
+
+  const {
+    items: products,
+    loading,
+    error,
+    page,
+    pageSize,
+    setPageSize,
+    totalCount,
+    hasMore,
+    nextPage,
+    prevPage,
+    refresh,
+  } = useFirestorePagination<Product>(createProductsQuery, 10, [], !!profile);
+
+  const search = useFirestoreSearch<Product>({
+    createQuery: createProductsQuery,
+    matcher: matchesProductSearch,
+    deps: [],
+    enabled: !!profile,
+    pageSizeDefault: 10,
+  });
+
+  const activeItems = search.isSearching ? search.items : products;
+  const activeLoading = search.isSearching ? search.loading : loading;
+  const activeError = search.isSearching ? search.error : error;
+  const activePage = search.isSearching ? search.page : page;
+  const activePageSize = search.isSearching ? search.pageSize : pageSize;
+  const activeTotalCount = search.isSearching ? search.totalCount : totalCount;
+  const activeHasMore = search.isSearching ? search.hasMore : hasMore;
+
+  const refreshAll = React.useCallback(async () => {
+    await Promise.allSettled([refresh(), search.invalidateCache()]);
+  }, [refresh, search]);
+
+  const handleOpenEdit = (product: Product) => {
+    setEditingProduct(product);
+    setEditDialogOpen(true);
   };
 
   const triggerDelete = (id: string) => {
@@ -241,13 +479,16 @@ export default function ProductsPage() {
   const handleConfirmDelete = async () => {
     if (!productIdToDelete) return;
     setDeleting(true);
+    setActionError(null);
     try {
       await deleteDoc(doc(db, "products", productIdToDelete));
       setDeleteConfirmOpen(false);
       setProductIdToDelete(null);
-      await refresh();
+      await refreshAll();
     } catch (err) {
-      console.error("Error deleting product:", err);
+      console.warn("Error deleting product:", err);
+      setActionError(err);
+      setDeleteConfirmOpen(false);
     } finally {
       setDeleting(false);
     }
@@ -255,320 +496,211 @@ export default function ProductsPage() {
 
   return (
     <NavLayout>
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold font-sans tracking-tight">Product Catalog</h2>
-            <p className="text-sm text-muted-foreground font-sans">
-              Manage items offered for sale.
-            </p>
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-0">
+            <SearchInput
+              value={search.searchInput}
+              onChange={search.setSearchInput}
+              onClear={search.clearSearch}
+              loading={search.loading}
+              placeholder="Search products, category, price..."
+            />
+            <div className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+              {search.isSearching
+                ? `${activeTotalCount} matching ${activeTotalCount === 1 ? "product" : "products"}`
+                : `${totalCount} ${totalCount === 1 ? "product" : "products"}`}
+            </div>
           </div>
-
-          <div className="flex flex-wrap gap-2 items-center">
-            {/* Manage Categories Dialog */}
-            <Dialog open={manageCategoriesOpen} onOpenChange={setManageCategoriesOpen}>
-              <DialogTrigger asChild>
-                <Button variant="outline" className="flex items-center gap-2">
-                  Manage Categories
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-[425px]">
-                <DialogHeader>
-                  <DialogTitle>Manage Categories</DialogTitle>
-                  <DialogDescription>
-                    Create or delete product categories.
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="space-y-4 py-4">
-                  <form onSubmit={handleAddCategory} className="flex gap-2">
-                    <Input
-                      placeholder="Category name"
-                      value={newCategoryName}
-                      onChange={(e) => setNewCategoryName(e.target.value)}
-                      required
-                    />
-                    <Button type="submit" disabled={savingCategory}>
-                      {savingCategory ? "Adding..." : "Add"}
-                    </Button>
-                  </form>
-                  {categoryError && (
-                    <p className="text-xs text-destructive">{categoryError}</p>
-                  )}
-                  <div className="border-t border-border pt-4">
-                    <span className="font-bold text-xs text-muted-foreground uppercase tracking-wider block mb-2">Category List</span>
-                    {categories.length === 0 ? (
-                      <div className="text-xs text-muted-foreground py-4 text-center">
-                        No categories created.
-                      </div>
-                    ) : (
-                      <div className="space-y-2 max-h-[250px] overflow-y-auto pr-1">
-                        {categories.map((cat) => (
-                          <div key={cat.id} className="flex justify-between items-center bg-muted/40 p-2 rounded border border-border">
-                            <span className="font-medium text-sm">{cat.name}</span>
-                            <Button
-                              onClick={() => handleDeleteCategory(cat.id)}
-                              size="icon"
-                              variant="ghost"
-                              className="h-7 w-7 text-destructive"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <DialogFooter>
-                  <Button onClick={() => setManageCategoriesOpen(false)}>Done</Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
-
-            {/* Add Product Dialog */}
-            <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-              <DialogTrigger asChild>
-                <Button className="flex items-center gap-2">
-                  <Plus className="h-4 w-4" /> Add Product
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-[425px]">
-                <DialogHeader>
-                  <DialogTitle>Add New Product</DialogTitle>
-                  <DialogDescription>
-                    Enter details for the new product.
-                  </DialogDescription>
-                </DialogHeader>
-                <form onSubmit={handleCreateProduct} className="space-y-4 py-4">
-                  {formError && (
-                    <Alert variant="destructive">
-                      <AlertTitle>Error</AlertTitle>
-                      <AlertDescription>{formError}</AlertDescription>
-                    </Alert>
-                  )}
-                  <div className="space-y-2">
-                    <RequiredLabel htmlFor="name" required>Product Name</RequiredLabel>
-                    <Input
-                      id="name"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Product Name"
-                      required
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <RequiredLabel htmlFor="category" required>Category</RequiredLabel>
-                    {categories.length === 0 ? (
-                      <div className="text-xs text-yellow-600 bg-yellow-50 p-2 rounded border border-yellow-200">
-                        No categories created. Please add one first using &quot;Manage Categories&quot;.
-                      </div>
-                    ) : (
-                      <Select
-                        value={category}
-                        onValueChange={setCategory}
-                      >
-                        <SelectTrigger id="category">
-                          <SelectValue placeholder="Select Category" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {categories.map((cat) => (
-                            <SelectItem key={cat.id} value={cat.name}>
-                              {cat.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <RequiredLabel htmlFor="price" required>Standard Price</RequiredLabel>
-                    <Input
-                      id="price"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={price}
-                      onChange={(e) => setPrice(e.target.value)}
-                      placeholder="0.00"
-                      required
-                    />
-                  </div>
-                  <DialogFooter className="pt-4">
-                    <Button type="button" variant="outline" onClick={() => setCreateDialogOpen(false)} disabled={submitting}>
-                      Cancel
-                    </Button>
-                    <Button type="submit" disabled={submitting || categories.length === 0}>
-                      {submitting ? "Saving..." : "Save Product"}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
+          <div className="flex items-center gap-2 shrink-0">
+            <ManageCategoriesDialog
+              categories={categories}
+              userId={profile?.uid || ""}
+            />
+            <Button size="sm" onClick={() => setCreateDialogOpen(true)}>
+              <Plus className="h-3.5 w-3.5" />
+              New Product
+            </Button>
           </div>
         </div>
 
-        <Card className="border border-border shadow-sm">
-          <CardHeader className="p-4 sm:p-6 border-b border-border">
-            <CardTitle className="text-md font-bold font-sans">Products List</CardTitle>
-            <CardDescription className="text-xs font-sans">
-              {totalCount} products total in database.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            {loading ? (
-              <div className="flex justify-center items-center py-12">
-                <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-              </div>
-            ) : products.length === 0 ? (
-              <div className="text-center py-12 text-muted-foreground font-sans text-sm">
-                No products found. Add a product to get started.
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Product Name</TableHead>
-                    <TableHead>Category</TableHead>
-                    <TableHead className="text-right">Standard Price</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {products.map((product) => (
-                    <TableRow key={product.id}>
-                      <TableCell className="font-medium">{product.name}</TableCell>
-                      <TableCell>
-                        <Badge variant="secondary" className="font-sans font-normal">
-                          {product.category}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">Ks {product.price.toLocaleString()}</TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
+        {actionError !== null && (
+          <DataErrorState
+            error={actionError}
+            context="products data"
+            variant="banner"
+            onDismiss={() => setActionError(null)}
+          />
+        )}
+
+        <div className="rounded-lg border border-border bg-card overflow-hidden">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/30 hover:bg-muted/30">
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                  Product
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[180px]">
+                  Category
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[160px]">
+                  Price
+                </TableHead>
+                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[80px]">
+                  Actions
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {activeLoading ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell
+                    colSpan={4}
+                    className="h-32 text-center text-xs text-muted-foreground"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
+                    {search.isSearching
+                      ? "Searching products..."
+                      : "Loading products..."}
+                  </TableCell>
+                </TableRow>
+              ) : activeError ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={4} className="p-0">
+                    <DataErrorState
+                      error={activeError}
+                      context="products"
+                      variant="inline"
+                      onRetry={() =>
+                        void (search.isSearching ? search.retry() : refresh())
+                      }
+                      retrying={activeLoading}
+                    />
+                  </TableCell>
+                </TableRow>
+              ) : activeItems.length === 0 ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell
+                    colSpan={4}
+                    className="h-32 text-center text-xs text-muted-foreground"
+                  >
+                    {search.isSearching ? (
+                      <div className="flex flex-col items-center gap-2">
+                        <span>
+                          No products found matching &quot;{search.debouncedQuery}&quot;.
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={search.clearSearch}
+                        >
+                          Clear search
+                        </Button>
+                      </div>
+                    ) : (
+                      "No products added."
+                    )}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                activeItems.map((product) => (
+                  <TableRow key={product.id}>
+                    <TableCell className="px-3 py-2 text-[13px] font-medium">
+                      {product.name}
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <Badge
+                        variant="secondary"
+                        className="rounded-md px-1.5 py-0 h-5 text-[11px] font-medium"
+                      >
+                        {product.category}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-[13px] font-medium text-right tabular-nums">
+                      Ks {product.price.toLocaleString()}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right">
+                      <div className="flex justify-end items-center gap-0.5">
+                        <Button
+                          onClick={() => handleOpenEdit(product)}
+                          size="icon-sm"
+                          variant="ghost"
+                          className="text-muted-foreground hover:text-foreground"
+                          title="Edit product"
+                          aria-label="Edit product"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        {isAdmin && (
                           <Button
-                            onClick={() => handleOpenEdit(product)}
-                            size="icon"
-                            variant="outline"
-                            className="h-8 w-8 text-primary border-border"
+                            onClick={() => triggerDelete(product.id)}
+                            size="icon-sm"
+                            variant="ghost"
+                            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                            title="Delete product"
+                            aria-label="Delete product"
                           >
-                            <Edit className="h-4 w-4" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
-                          {profile?.role === "admin" && (
-                            <Button
-                              onClick={() => triggerDelete(product.id)}
-                              size="icon"
-                              variant="outline"
-                              className="h-8 w-8 text-destructive hover:bg-destructive/10 border-destructive/20"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-          {!loading && products.length > 0 && (
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+
+          {!activeLoading && !activeError && activeItems.length > 0 && (
             <PaginationControls
-              page={page}
-              pageSize={pageSize}
-              totalCount={totalCount}
-              onPageSizeChange={setPageSize}
-              onPrevPage={prevPage}
-              onNextPage={nextPage}
-              hasMore={hasMore}
-              loading={loading}
+              page={activePage}
+              pageSize={activePageSize}
+              totalCount={activeTotalCount}
+              onPageSizeChange={
+                search.isSearching ? search.setPageSize : setPageSize
+              }
+              onPrevPage={search.isSearching ? search.prevPage : prevPage}
+              onNextPage={search.isSearching ? search.nextPage : nextPage}
+              hasMore={activeHasMore}
+              loading={activeLoading}
             />
           )}
-        </Card>
+        </div>
       </div>
 
-      {/* Edit Product Dialog */}
-      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-        <DialogContent className="sm:max-w-[425px]">
-          <DialogHeader>
-            <DialogTitle>Edit Product</DialogTitle>
-            <DialogDescription>
-              Update the details of the product.
-            </DialogDescription>
-          </DialogHeader>
-          {editingProduct && (
-            <form onSubmit={handleUpdateProduct} className="space-y-4 py-4">
-              {editFormError && (
-                <Alert variant="destructive">
-                  <AlertTitle>Error</AlertTitle>
-                  <AlertDescription>{editFormError}</AlertDescription>
-                </Alert>
-              )}
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-name" required>Product Name</RequiredLabel>
-                <Input
-                  id="edit-name"
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  placeholder="Product Name"
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-category" required>Category</RequiredLabel>
-                {categories.length === 0 ? (
-                  <div className="text-xs text-yellow-600 bg-yellow-50 p-2 rounded border border-yellow-200">
-                    No categories created. Please add one first using &quot;Manage Categories&quot;.
-                  </div>
-                ) : (
-                  <Select
-                    value={editCategory}
-                    onValueChange={setEditCategory}
-                  >
-                    <SelectTrigger id="edit-category">
-                      <SelectValue placeholder="Select Category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {categories.map((cat) => (
-                        <SelectItem key={cat.id} value={cat.name}>
-                          {cat.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </div>
-              <div className="space-y-2">
-                <RequiredLabel htmlFor="edit-price" required>Standard Price</RequiredLabel>
-                <Input
-                  id="edit-price"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={editPrice}
-                  onChange={(e) => setEditPrice(e.target.value)}
-                  placeholder="0.00"
-                  required
-                />
-              </div>
-              <DialogFooter className="pt-4">
-                <Button type="button" variant="outline" onClick={() => setEditDialogOpen(false)} disabled={updating}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={updating || categories.length === 0}>
-                  {updating ? "Saving..." : "Save Changes"}
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
-        </DialogContent>
-      </Dialog>
+      {createDialogOpen && (
+        <ProductFormDialog
+          key="create-product"
+          mode="create"
+          open={createDialogOpen}
+          onOpenChange={setCreateDialogOpen}
+          categories={categories}
+          userId={profile?.uid || ""}
+          onSaved={refreshAll}
+        />
+      )}
 
-      {/* Reusable ConfirmDialog for delete action */}
+      {editDialogOpen && editingProduct && (
+        <ProductFormDialog
+          key={editingProduct.id}
+          mode="edit"
+          product={editingProduct}
+          open={editDialogOpen}
+          onOpenChange={(open) => {
+            setEditDialogOpen(open);
+            if (!open) setEditingProduct(null);
+          }}
+          categories={categories}
+          userId={profile?.uid || ""}
+          onSaved={refreshAll}
+        />
+      )}
+
       <ConfirmDialog
         open={deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}
         title="Delete Product"
-        description="Are you sure you want to permanently delete this product? This action cannot be undone."
+        description="This product will be permanently deleted. This action cannot be undone."
         onConfirm={handleConfirmDelete}
         loading={deleting}
       />

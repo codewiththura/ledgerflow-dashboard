@@ -5,9 +5,13 @@ import { useRouter } from "next/navigation";
 import { collection, onSnapshot, query, orderBy } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
+import { useSettings } from "@/context/settings-context";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -17,16 +21,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -39,32 +35,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RequiredLabel } from "@/components/required-label";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DataErrorState } from "@/components/data-error-state";
 import {
-  Plus,
-  ArrowUpRight,
   ArrowDownLeft,
-  Wallet,
-  TrendingUp,
-  History,
-  ShieldAlert,
-  Calendar,
-  Edit,
-  RefreshCw,
-  Trash2,
   ArrowRightLeft,
+  ArrowUpRight,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  TrendingUp,
 } from "lucide-react";
 import {
-  Account,
-  AccountAdjustment,
+  type Account,
+  type AccountAdjustment,
   createAccount,
   adjustAccountBalance,
   initializeDefaultAccounts,
-  updateAccountName,
   recalculateAccountBalances,
   updateAdjustmentTransaction,
   deleteAdjustmentTransaction,
@@ -72,23 +64,66 @@ import {
   transferAccountFunds,
 } from "@/lib/accounts-db";
 
-const TooltipHelper = ({ content }: { content: string }) => {
-  return (
-    <span className="group relative inline-block cursor-help ml-1 font-normal font-sans">
-      <span className="inline-flex items-center justify-center h-3 w-3 rounded-full bg-muted text-[2px] text-muted-foreground hover:bg-accent hover:text-accent-foreground border border-border">
-        ?
-      </span>
-      <span className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block w-48 p-2 bg-popover text-popover-foreground text-[10px] rounded border border-border shadow-md z-100 normal-case leading-normal text-center font-normal">
-        {content}
-        <span className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-popover" />
-      </span>
-    </span>
-  );
-};
+interface ExpenseRecord {
+  id: string;
+  accountId?: string;
+  amount?: number;
+}
+
+interface IncomeRecord {
+  id: string;
+  accountId?: string;
+  amount?: number;
+}
+
+interface SaleInstallmentRecord {
+  status?: string;
+  accountId?: string;
+  amount?: number;
+}
+
+interface SaleRecord {
+  id: string;
+  saleType?: string;
+  accountId?: string;
+  total?: number;
+  installments?: SaleInstallmentRecord[];
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function getAdjustmentBadge(type: string) {
+  if (type === "in") {
+    return {
+      label: "Cash In",
+      icon: ArrowUpRight,
+      className:
+        "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 gap-1",
+    };
+  }
+  if (type === "initial_balance") {
+    return {
+      label: "Initial Balance",
+      icon: null,
+      className:
+        "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium text-muted-foreground",
+    };
+  }
+  return {
+    label: "Cash Out",
+    icon: ArrowDownLeft,
+    className:
+      "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-rose-500/20 bg-rose-500/10 text-rose-700 dark:text-rose-400 gap-1",
+  };
+}
 
 export default function AccountsPage() {
   const { profile } = useAuth();
+  const { defaultAccountId, formatDate, formatDateTime } = useSettings();
   const router = useRouter();
+  const isAdmin = profile?.role === "admin";
 
   useEffect(() => {
     if (profile && profile.role !== "admin") {
@@ -99,20 +134,27 @@ export default function AccountsPage() {
   // Real-time states
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [adjustments, setAdjustments] = useState<AccountAdjustment[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
+  const [incomes, setIncomes] = useState<IncomeRecord[]>([]);
+  const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [loadingAdjustments, setLoadingAdjustments] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [retryKey, setRetryKey] = useState(0);
 
-  // Modal Dialog Open States
+  // Dialog open states
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [adjustDialogOpen, setAdjustDialogOpen] = useState(false);
+  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
 
-  // Create Account Form Fields
+  // Create Account form fields
   const [newAccountName, setNewAccountName] = useState("");
   const [newAccountInitialBalance, setNewAccountInitialBalance] = useState("0");
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  // Adjust Balance Form Fields
+  // Adjust Balance form fields
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [adjustmentType, setAdjustmentType] = useState<"in" | "out">("in");
   const [adjustmentAmount, setAdjustmentAmount] = useState("");
@@ -120,8 +162,7 @@ export default function AccountsPage() {
   const [adjustError, setAdjustError] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
 
-  // Transfer Funds Form Fields
-  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  // Transfer Funds form fields
   const [transferSourceAccountId, setTransferSourceAccountId] = useState("");
   const [transferTargetAccountId, setTransferTargetAccountId] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
@@ -132,9 +173,8 @@ export default function AccountsPage() {
     "none" | "percent" | "fixed"
   >("none");
   const [transferFeeRate, setTransferFeeRate] = useState("0");
-  const [transferFeeAmount, setTransferFeeAmount] = useState(0);
 
-  // Edit Account Form Fields
+  // Edit Account form fields
   const [editAccountOpen, setEditAccountOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [editAccountName, setEditAccountName] = useState("");
@@ -148,14 +188,7 @@ export default function AccountsPage() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncSuccess, setSyncSuccess] = useState(false);
 
-  // Expenses state
-  const [expenses, setExpenses] = useState<any[]>([]);
-  // Incomes state
-  const [incomes, setIncomes] = useState<any[]>([]);
-  // Sales state
-  const [sales, setSales] = useState<any[]>([]);
-
-  // Edit Adjustment Modal Fields
+  // Edit Adjustment dialog fields
   const [editAdjOpen, setEditAdjOpen] = useState(false);
   const [editingAdj, setEditingAdj] = useState<AccountAdjustment | null>(null);
   const [editAdjAccountId, setEditAdjAccountId] = useState("");
@@ -165,115 +198,93 @@ export default function AccountsPage() {
   const [editAdjError, setEditAdjError] = useState<string | null>(null);
   const [updatingAdj, setUpdatingAdj] = useState(false);
 
-  // Delete Adjustment Modal Fields
+  // Delete Adjustment confirm fields
   const [deleteAdjConfirmOpen, setDeleteAdjConfirmOpen] = useState(false);
   const [adjIdToDelete, setAdjIdToDelete] = useState<string | null>(null);
   const [deletingAdj, setDeletingAdj] = useState(false);
 
-  // Load accounts and adjustments
   useEffect(() => {
-    if (!profile) return;
+    if (!profile || !isAdmin) return;
 
-    // Trigger auto-initialization of default Kpay/Aya accounts if collection is empty
     initializeDefaultAccounts(profile.uid);
 
-    // Accounts subscription
-    const accountsQuery = query(
-      collection(db, "accounts"),
-      orderBy("name", "asc"),
-    );
     const unsubAccounts = onSnapshot(
-      accountsQuery,
+      query(collection(db, "accounts"), orderBy("name", "asc")),
       (snapshot) => {
         const list: Account[] = [];
-        snapshot.forEach((doc) => {
-          list.push({ id: doc.id, ...doc.data() } as Account);
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as Account);
         });
         setAccounts(list);
         setLoadingAccounts(false);
-
-        // Auto-select first account in adjust dropdown if not set
-        if (list.length > 0) {
-          setSelectedAccountId((prev) => prev || list[0].id);
-          setTransferSourceAccountId((prev) => prev || list[0].id);
-          if (list.length > 1) {
-            setTransferTargetAccountId((prev) => prev || list[1].id);
-          }
-        }
       },
       (err) => {
-        console.error("Accounts snapshot error:", err);
+        console.warn("Accounts snapshot error:", err);
+        setLoadError(err);
         setLoadingAccounts(false);
-      },
+      }
     );
 
-    // Adjustments subscription
-    const adjustmentsQuery = query(
-      collection(db, "account_adjustments"),
-      orderBy("createdAt", "desc"),
-    );
     const unsubAdjustments = onSnapshot(
-      adjustmentsQuery,
+      query(collection(db, "account_adjustments"), orderBy("createdAt", "desc")),
       (snapshot) => {
         const list: AccountAdjustment[] = [];
-        snapshot.forEach((doc) => {
-          list.push({ id: doc.id, ...doc.data() } as AccountAdjustment);
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as AccountAdjustment);
         });
         setAdjustments(list);
         setLoadingAdjustments(false);
       },
       (err) => {
-        console.error("Adjustments snapshot error:", err);
+        console.warn("Adjustments snapshot error:", err);
+        setLoadError(err);
         setLoadingAdjustments(false);
-      },
+      }
     );
 
-    // Expenses subscription
-    const expensesQuery = query(collection(db, "expenses"));
     const unsubExpenses = onSnapshot(
-      expensesQuery,
+      query(collection(db, "expenses")),
       (snapshot) => {
-        const list: any[] = [];
-        snapshot.forEach((doc) => {
-          list.push({ id: doc.id, ...doc.data() });
+        const list: ExpenseRecord[] = [];
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as ExpenseRecord);
         });
         setExpenses(list);
       },
       (err) => {
-        console.error("Expenses snapshot error:", err);
-      },
+        console.warn("Expenses snapshot error:", err);
+        setLoadError(err);
+      }
     );
 
-    // Incomes subscription
-    const incomesQuery = query(collection(db, "incomes"));
     const unsubIncomes = onSnapshot(
-      incomesQuery,
+      query(collection(db, "incomes")),
       (snapshot) => {
-        const list: any[] = [];
-        snapshot.forEach((doc) => {
-          list.push({ id: doc.id, ...doc.data() });
+        const list: IncomeRecord[] = [];
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as IncomeRecord);
         });
         setIncomes(list);
       },
       (err) => {
-        console.error("Incomes snapshot error:", err);
-      },
+        console.warn("Incomes snapshot error:", err);
+        setLoadError(err);
+      }
     );
 
-    // Sales subscription
-    const salesQuery = query(collection(db, "sales"));
     const unsubSales = onSnapshot(
-      salesQuery,
+      query(collection(db, "sales")),
       (snapshot) => {
-        const list: any[] = [];
-        snapshot.forEach((doc) => {
-          list.push({ id: doc.id, ...doc.data() });
+        const list: SaleRecord[] = [];
+        snapshot.forEach((d) => {
+          list.push({ id: d.id, ...d.data() } as SaleRecord);
         });
         setSales(list);
       },
       (err) => {
-        console.error("Sales snapshot error:", err);
-      },
+        console.warn("Sales snapshot error:", err);
+        setLoadError(err);
+      }
     );
 
     return () => {
@@ -283,47 +294,32 @@ export default function AccountsPage() {
       unsubIncomes();
       unsubSales();
     };
-  }, [profile]);
+  }, [profile, isAdmin, retryKey]);
 
-  // Dynamic transfer fee calculation
-  useEffect(() => {
+  const resolvedDefaultAccountId =
+    defaultAccountId && accounts.some((a) => a.id === defaultAccountId)
+      ? defaultAccountId
+      : accounts[0]?.id || "";
+  const activeAdjustAccountId = selectedAccountId || resolvedDefaultAccountId;
+  const activeTransferSourceId =
+    transferSourceAccountId || resolvedDefaultAccountId;
+  const activeTransferTargetId =
+    transferTargetAccountId && transferTargetAccountId !== activeTransferSourceId
+      ? transferTargetAccountId
+      : accounts.find((a) => a.id !== activeTransferSourceId)?.id || "";
+
+  const transferFeeAmount = useMemo(() => {
     const base = parseFloat(transferAmount) || 0;
     const rate = parseFloat(transferFeeRate) || 0;
-
-    if (transferFeeType === "none" || base <= 0 || rate <= 0) {
-      setTransferFeeAmount(0);
-      return;
-    }
-
+    if (transferFeeType === "none" || base <= 0 || rate <= 0) return 0;
     if (transferFeeType === "percent") {
-      const calc = (base * rate) / 100;
-      setTransferFeeAmount(Math.round(calc * 100) / 100);
-    } else if (transferFeeType === "fixed") {
-      setTransferFeeAmount(rate);
+      return Math.round(((base * rate) / 100) * 100) / 100;
     }
+    return rate;
   }, [transferAmount, transferFeeType, transferFeeRate]);
 
-  // Aggregate Metrics
-  const totalCash = useMemo(() => {
-    return accounts.reduce((sum, acc) => sum + (acc.currentBalance || 0), 0);
-  }, [accounts]);
-
-  const totalInitialCash = useMemo(() => {
-    return accounts.reduce((sum, acc) => sum + (acc.initialBalance || 0), 0);
-  }, [accounts]);
-
-  const totalExpensesFromAccounts = useMemo(() => {
-    return expenses
-      .filter((exp) => !!exp.accountId)
-      .reduce((sum, exp) => sum + (exp.amount || 0), 0);
-  }, [expenses]);
-
-  const netCashFlow = useMemo(() => {
-    return totalCash - totalInitialCash;
-  }, [totalCash, totalInitialCash]);
-
   const cashOutByAccount = useMemo(() => {
-    const map: { [key: string]: number } = {};
+    const map: Record<string, number> = {};
     accounts.forEach((acc) => {
       const accExpenses = expenses
         .filter((exp) => exp.accountId === acc.id)
@@ -339,20 +335,18 @@ export default function AccountsPage() {
   }, [accounts, expenses, adjustments]);
 
   const cashInByAccount = useMemo(() => {
-    const map: { [key: string]: number } = {};
+    const map: Record<string, number> = {};
     accounts.forEach((acc) => {
       let accSalesIncome = 0;
       sales.forEach((sale) => {
         if (sale.saleType === "service" && sale.installments) {
-          sale.installments.forEach((inst: any) => {
+          sale.installments.forEach((inst) => {
             if (inst.status === "Paid" && inst.accountId === acc.id) {
               accSalesIncome += inst.amount || 0;
             }
           });
-        } else {
-          if (sale.accountId === acc.id) {
-            accSalesIncome += sale.total || 0;
-          }
+        } else if (sale.accountId === acc.id) {
+          accSalesIncome += sale.total || 0;
         }
       });
 
@@ -373,12 +367,18 @@ export default function AccountsPage() {
     if (!adjIdToDelete) return "";
     const adj = adjustments.find((a) => a.id === adjIdToDelete);
     if (adj?.isTransfer) {
-      return "Are you sure you want to permanently delete this transfer? BOTH matching transfer log entries will be deleted, and both account balances will be reverted to reflect this deletion.";
+      return "Both linked transfer log entries will be permanently deleted, and both account balances will be reverted.";
     }
-    return "Are you sure you want to permanently delete this balance adjustment? The account balance will be reverted to reflect this deletion.";
+    return "This balance adjustment will be permanently deleted and its effect reverted from the account balance.";
   }, [adjIdToDelete, adjustments]);
 
-  // Handle Account Creation
+  const handleRetryLoad = () => {
+    setLoadError(null);
+    setLoadingAccounts(true);
+    setLoadingAdjustments(true);
+    setRetryKey((k) => k + 1);
+  };
+
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -398,19 +398,17 @@ export default function AccountsPage() {
     setCreating(true);
     try {
       await createAccount(name, initialBal, profile?.uid || "");
-      // Reset & close
       setNewAccountName("");
       setNewAccountInitialBalance("0");
       setCreateDialogOpen(false);
-    } catch (err: any) {
-      console.error(err);
-      setCreateError(err.message || "Failed to create account.");
+    } catch (err) {
+      console.warn("Create account error:", err);
+      setCreateError(getErrorMessage(err, "Failed to create account."));
     } finally {
       setCreating(false);
     }
   };
 
-  // Handle Balance Adjustment
   const handleAdjustBalance = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdjustError(null);
@@ -418,7 +416,7 @@ export default function AccountsPage() {
     const amount = parseFloat(adjustmentAmount);
     const reason = adjustmentReason.trim();
 
-    if (!selectedAccountId) {
+    if (!activeAdjustAccountId) {
       setAdjustError("Please select an account.");
       return;
     }
@@ -431,14 +429,14 @@ export default function AccountsPage() {
       return;
     }
 
-    const selectedAcc = accounts.find((a) => a.id === selectedAccountId);
+    const selectedAcc = accounts.find((a) => a.id === activeAdjustAccountId);
     if (
       adjustmentType === "out" &&
       selectedAcc &&
       (selectedAcc.currentBalance || 0) < amount
     ) {
       setAdjustError(
-        `Insufficient funds in ${selectedAcc.name}. Available balance is Ks ${selectedAcc.currentBalance.toLocaleString()}.`,
+        `Insufficient funds in ${selectedAcc.name}. Available balance is Ks ${selectedAcc.currentBalance.toLocaleString()}.`
       );
       return;
     }
@@ -446,26 +444,24 @@ export default function AccountsPage() {
     setAdjusting(true);
     try {
       await adjustAccountBalance(
-        selectedAccountId,
+        activeAdjustAccountId,
         adjustmentType,
         amount,
         reason,
         profile?.uid || "",
-        profile?.email || "",
+        profile?.email || ""
       );
-      // Reset & close
       setAdjustmentAmount("");
       setAdjustmentReason("");
       setAdjustDialogOpen(false);
-    } catch (err: any) {
-      console.error(err);
-      setAdjustError(err.message || "Failed to adjust balance.");
+    } catch (err) {
+      console.warn("Adjust balance error:", err);
+      setAdjustError(getErrorMessage(err, "Failed to adjust balance."));
     } finally {
       setAdjusting(false);
     }
   };
 
-  // Handle Funds Transfer
   const handleTransferFunds = async (e: React.FormEvent) => {
     e.preventDefault();
     setTransferError(null);
@@ -473,11 +469,11 @@ export default function AccountsPage() {
     const amount = parseFloat(transferAmount);
     const reason = transferReason.trim();
 
-    if (!transferSourceAccountId || !transferTargetAccountId) {
+    if (!activeTransferSourceId || !activeTransferTargetId) {
       setTransferError("Please select both source and target accounts.");
       return;
     }
-    if (transferSourceAccountId === transferTargetAccountId) {
+    if (activeTransferSourceId === activeTransferTargetId) {
       setTransferError("Source and target accounts must be different.");
       return;
     }
@@ -491,11 +487,10 @@ export default function AccountsPage() {
     }
 
     const totalDeduction = amount + transferFeeAmount;
-
-    const sourceAcc = accounts.find((a) => a.id === transferSourceAccountId);
+    const sourceAcc = accounts.find((a) => a.id === activeTransferSourceId);
     if (sourceAcc && (sourceAcc.currentBalance || 0) < totalDeduction) {
       setTransferError(
-        `Insufficient funds in ${sourceAcc.name}. Available balance is Ks ${sourceAcc.currentBalance.toLocaleString()}. Required deduction (including fee) is Ks ${totalDeduction.toLocaleString()}.`,
+        `Insufficient funds in ${sourceAcc.name}. Available balance is Ks ${sourceAcc.currentBalance.toLocaleString()}. Required deduction (including fee) is Ks ${totalDeduction.toLocaleString()}.`
       );
       return;
     }
@@ -503,31 +498,29 @@ export default function AccountsPage() {
     setTransferring(true);
     try {
       await transferAccountFunds(
-        transferSourceAccountId,
-        transferTargetAccountId,
+        activeTransferSourceId,
+        activeTransferTargetId,
         amount,
         reason,
         profile?.uid || "",
         profile?.email || "",
         transferFeeType,
         parseFloat(transferFeeRate) || 0,
-        transferFeeAmount,
+        transferFeeAmount
       );
-      // Reset & close
       setTransferAmount("");
       setTransferReason("");
       setTransferFeeType("none");
       setTransferFeeRate("0");
       setTransferDialogOpen(false);
-    } catch (err: any) {
-      console.error(err);
-      setTransferError(err.message || "Failed to transfer funds.");
+    } catch (err) {
+      console.warn("Transfer funds error:", err);
+      setTransferError(getErrorMessage(err, "Failed to transfer funds."));
     } finally {
       setTransferring(false);
     }
   };
 
-  // Handle Account Renaming and Initial Balance editing
   const handleOpenEditAccount = (acc: Account) => {
     setEditingAccount(acc);
     setEditAccountName(acc.name);
@@ -562,13 +555,15 @@ export default function AccountsPage() {
         editingAccount.initialBalance,
         newInitialBal,
         profile?.uid || "",
-        profile?.email || "",
+        profile?.email || ""
       );
       setEditAccountOpen(false);
       setEditingAccount(null);
-    } catch (err: any) {
-      console.error(err);
-      setEditAccountError(err.message || "Failed to update account details.");
+    } catch (err) {
+      console.warn("Update account error:", err);
+      setEditAccountError(
+        getErrorMessage(err, "Failed to update account details.")
+      );
     } finally {
       setUpdatingAccount(false);
     }
@@ -607,22 +602,21 @@ export default function AccountsPage() {
 
     setUpdatingAdj(true);
     try {
-      const updatedFields = {
-        accountId: editAdjAccountId,
-        type: editAdjType,
-        amount,
-        reason,
-      };
       await updateAdjustmentTransaction(
         editingAdj.id,
-        updatedFields,
-        editingAdj,
+        {
+          accountId: editAdjAccountId,
+          type: editAdjType,
+          amount,
+          reason,
+        },
+        editingAdj
       );
       setEditAdjOpen(false);
       setEditingAdj(null);
-    } catch (err: any) {
-      console.error(err);
-      setEditAdjError(err.message || "Failed to update adjustment.");
+    } catch (err) {
+      console.warn("Update adjustment error:", err);
+      setEditAdjError(getErrorMessage(err, "Failed to update adjustment."));
     } finally {
       setUpdatingAdj(false);
     }
@@ -639,12 +633,15 @@ export default function AccountsPage() {
     if (!adjData) return;
 
     setDeletingAdj(true);
+    setActionError(null);
     try {
       await deleteAdjustmentTransaction(adjIdToDelete, adjData);
       setDeleteAdjConfirmOpen(false);
       setAdjIdToDelete(null);
     } catch (err) {
-      console.error("Error deleting adjustment:", err);
+      console.warn("Error deleting adjustment:", err);
+      setActionError(err);
+      setDeleteAdjConfirmOpen(false);
     } finally {
       setDeletingAdj(false);
     }
@@ -658,23 +655,22 @@ export default function AccountsPage() {
       await recalculateAccountBalances();
       setSyncSuccess(true);
       setTimeout(() => setSyncSuccess(false), 4000);
-    } catch (err: any) {
-      console.error(err);
-      setSyncError(err.message || "Failed to recalculate balances.");
+    } catch (err) {
+      console.warn("Sync balances error:", err);
+      setSyncError(getErrorMessage(err, "Failed to recalculate balances."));
     } finally {
       setSyncing(false);
     }
   };
 
-  if (profile && profile.role !== "admin") {
+  if (profile && !isAdmin) {
     return (
       <NavLayout>
         <div className="flex flex-col items-center justify-center py-24 text-center space-y-3 font-sans">
-          <ShieldAlert className="h-12 w-12 text-destructive" />
-          <h2 className="text-lg font-bold">Access Denied</h2>
-          <p className="text-sm text-muted-foreground max-w-md">
-            Only administrators are authorized to view the accounts dashboard
-            page.
+          <ShieldAlert className="h-10 w-10 text-destructive" />
+          <h2 className="text-base font-semibold">Access Denied</h2>
+          <p className="text-xs text-muted-foreground max-w-md">
+            Only administrators are authorized to view the accounts page.
           </p>
         </div>
       </NavLayout>
@@ -683,84 +679,81 @@ export default function AccountsPage() {
 
   return (
     <NavLayout>
-      <div className="space-y-6">
-        {/* Header Section */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold font-sans tracking-tight">
-              Financial Accounts
-            </h2>
-            <p className="text-sm text-muted-foreground font-sans">
-              Manage accounts, view dynamic balances, and adjust ledger floats.
-            </p>
+      <div className="space-y-4">
+        {/* Compact Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-muted-foreground tabular-nums">
+            {accounts.length} {accounts.length === 1 ? "account" : "accounts"}
           </div>
 
-          {profile?.role === "admin" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={handleSyncBalances}
-                disabled={syncing}
-                className="hidden md:flex md:items-center md:gap-2"
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleSyncBalances()}
+              disabled={syncing}
+              className="hidden md:inline-flex"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
+              />
+              {syncing ? "Syncing..." : "Sync Balances"}
+            </Button>
+
+            <Dialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen}>
+              <DialogTrigger asChild>
+                <Button variant="outline" size="sm">
+                  <TrendingUp className="h-3.5 w-3.5" />
+                  Adjust Balance
+                </Button>
+              </DialogTrigger>
+              <DialogContent
+                aria-describedby={undefined}
+                className="sm:max-w-[440px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
               >
-                <RefreshCw
-                  className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`}
-                />
-                {syncing ? "Syncing..." : "Sync Balances"}
-              </Button>
+                <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+                  <DialogTitle className="text-sm font-semibold">
+                    Adjust Balance
+                  </DialogTitle>
+                </DialogHeader>
+                <form
+                  id="adjust-balance-form"
+                  onSubmit={handleAdjustBalance}
+                  className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+                >
+                  {adjustError && (
+                    <Alert variant="destructive" className="py-2">
+                      <AlertDescription className="text-xs">
+                        {adjustError}
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
-              <Dialog
-                open={adjustDialogOpen}
-                onOpenChange={setAdjustDialogOpen}
-              >
-                <DialogTrigger asChild>
-                  <Button variant="outline" className="flex items-center gap-2">
-                    <TrendingUp className="h-4 w-4" /> Adjust Balance
-                  </Button>
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-[450px]">
-                  <DialogHeader>
-                    <DialogTitle>Adjust Account Balance</DialogTitle>
-                    <DialogDescription>
-                      Inject (Cash In) or extract (Cash Out) funds from an
-                      account.
-                    </DialogDescription>
-                  </DialogHeader>
-                  <form
-                    onSubmit={handleAdjustBalance}
-                    className="space-y-4 py-4 font-sans text-sm"
-                  >
-                    {adjustError && (
-                      <Alert variant="destructive">
-                        <AlertDescription>{adjustError}</AlertDescription>
-                      </Alert>
-                    )}
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="adjustAccount" required>
+                      Account
+                    </RequiredLabel>
+                    <Select
+                      value={activeAdjustAccountId}
+                      onValueChange={setSelectedAccountId}
+                    >
+                      <SelectTrigger id="adjustAccount" className="w-full">
+                        <SelectValue placeholder="Select account" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {accounts.map((acc) => (
+                          <SelectItem key={acc.id} value={acc.id}>
+                            {acc.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
 
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="adjustAccount" required>
-                        Select Account
-                      </RequiredLabel>
-                      <Select
-                        value={selectedAccountId}
-                        onValueChange={setSelectedAccountId}
-                      >
-                        <SelectTrigger id="adjustAccount">
-                          <SelectValue placeholder="Select Account" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {accounts.map((acc) => (
-                            <SelectItem key={acc.id} value={acc.id}>
-                              {acc.name} (Ks{" "}
-                              {acc.currentBalance.toLocaleString()})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
                       <RequiredLabel htmlFor="adjustType" required>
-                        Adjustment Type
+                        Type
                       </RequiredLabel>
                       <Select
                         value={adjustmentType}
@@ -768,8 +761,8 @@ export default function AccountsPage() {
                           setAdjustmentType(val)
                         }
                       >
-                        <SelectTrigger id="adjustType">
-                          <SelectValue placeholder="Select Type" />
+                        <SelectTrigger id="adjustType" className="w-full">
+                          <SelectValue placeholder="Select type" />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="in">Cash In (+)</SelectItem>
@@ -778,7 +771,7 @@ export default function AccountsPage() {
                       </Select>
                     </div>
 
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <RequiredLabel htmlFor="adjustAmount" required>
                         Amount (Ks)
                       </RequiredLabel>
@@ -786,873 +779,902 @@ export default function AccountsPage() {
                         id="adjustAmount"
                         type="number"
                         min="1"
-                        placeholder="10000"
+                        placeholder="0"
                         value={adjustmentAmount}
                         onChange={(e) => setAdjustmentAmount(e.target.value)}
+                        className="text-right tabular-nums"
                         required
                       />
                     </div>
+                  </div>
 
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="adjustReason" required>
-                        Reason / Note
-                      </RequiredLabel>
-                      <Input
-                        id="adjustReason"
-                        placeholder="E.g., Opening cache float, error correction"
-                        value={adjustmentReason}
-                        onChange={(e) => setAdjustmentReason(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <DialogFooter className="pt-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => setAdjustDialogOpen(false)}
-                        disabled={adjusting}
-                      >
-                        Cancel
-                      </Button>
-                      <Button type="submit" disabled={adjusting}>
-                        {adjusting ? "Processing..." : "Confirm Adjustment"}
-                      </Button>
-                    </DialogFooter>
-                  </form>
-                </DialogContent>
-              </Dialog>
-
-              <Dialog
-                open={transferDialogOpen}
-                onOpenChange={setTransferDialogOpen}
-              >
-                <DialogTrigger asChild>
-                  <Button variant="outline" className="flex items-center gap-2">
-                    <ArrowRightLeft className="h-4 w-4" /> Transfer Funds
-                  </Button>
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-[450px]">
-                  <DialogHeader>
-                    <DialogTitle>Transfer Funds</DialogTitle>
-                    <DialogDescription>
-                      Transfer money directly from one account to another.
-                    </DialogDescription>
-                  </DialogHeader>
-                  <form
-                    onSubmit={handleTransferFunds}
-                    className="space-y-4 py-4 font-sans text-sm"
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="adjustReason" required>
+                      Reason
+                    </RequiredLabel>
+                    <Input
+                      id="adjustReason"
+                      placeholder="Opening float, correction"
+                      value={adjustmentReason}
+                      onChange={(e) => setAdjustmentReason(e.target.value)}
+                      required
+                    />
+                  </div>
+                </form>
+                <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setAdjustDialogOpen(false)}
+                    disabled={adjusting}
+                    className="flex-1 sm:flex-none h-10 sm:h-7"
                   >
-                    {transferError && (
-                      <Alert variant="destructive">
-                        <AlertDescription>{transferError}</AlertDescription>
-                      </Alert>
-                    )}
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    form="adjust-balance-form"
+                    size="sm"
+                    disabled={adjusting}
+                    className="flex-1 sm:flex-none h-10 sm:h-7"
+                  >
+                    {adjusting ? "Saving..." : "Confirm"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
 
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="transferSource" required>
-                        Source Account (From)
-                      </RequiredLabel>
-                      <Select
-                        value={transferSourceAccountId}
-                        onValueChange={(val) => {
-                          setTransferSourceAccountId(val);
-                          if (val === transferTargetAccountId) {
-                            const other = accounts.find((a) => a.id !== val);
-                            setTransferTargetAccountId(other?.id || "");
-                          }
-                        }}
-                      >
-                        <SelectTrigger id="transferSource">
-                          <SelectValue placeholder="Select Source Account" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {accounts.map((acc) => (
+            <Dialog
+              open={transferDialogOpen}
+              onOpenChange={setTransferDialogOpen}
+            >
+              <DialogTrigger asChild>
+                <Button variant="outline" size="sm">
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  Transfer Funds
+                </Button>
+              </DialogTrigger>
+              <DialogContent
+                aria-describedby={undefined}
+                className="sm:max-w-[460px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+              >
+                <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+                  <DialogTitle className="text-sm font-semibold">
+                    Transfer Funds
+                  </DialogTitle>
+                </DialogHeader>
+                <form
+                  id="transfer-funds-form"
+                  onSubmit={handleTransferFunds}
+                  className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+                >
+                  {transferError && (
+                    <Alert variant="destructive" className="py-2">
+                      <AlertDescription className="text-xs">
+                        {transferError}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="transferSource" required>
+                      From Account
+                    </RequiredLabel>
+                    <Select
+                      value={activeTransferSourceId}
+                      onValueChange={(val) => {
+                        setTransferSourceAccountId(val);
+                        if (val === activeTransferTargetId) {
+                          const other = accounts.find((a) => a.id !== val);
+                          setTransferTargetAccountId(other?.id || "");
+                        }
+                      }}
+                    >
+                      <SelectTrigger id="transferSource" className="w-full">
+                        <SelectValue placeholder="Select source account" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {accounts.map((acc) => (
+                          <SelectItem key={acc.id} value={acc.id}>
+                            {acc.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="transferTarget" required>
+                      To Account
+                    </RequiredLabel>
+                    <Select
+                      value={activeTransferTargetId}
+                      onValueChange={setTransferTargetAccountId}
+                    >
+                      <SelectTrigger id="transferTarget" className="w-full">
+                        <SelectValue placeholder="Select target account" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {accounts
+                          .filter((acc) => acc.id !== activeTransferSourceId)
+                          .map((acc) => (
                             <SelectItem key={acc.id} value={acc.id}>
-                              {acc.name} (Ks{" "}
-                              {acc.currentBalance.toLocaleString()})
+                              {acc.name}
                             </SelectItem>
                           ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                      </SelectContent>
+                    </Select>
+                  </div>
 
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="transferTarget" required>
-                        Target Account (To)
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="transferAmount" required>
+                      Amount (Ks)
+                    </RequiredLabel>
+                    <Input
+                      id="transferAmount"
+                      type="number"
+                      min="1"
+                      placeholder="0"
+                      value={transferAmount}
+                      onChange={(e) => setTransferAmount(e.target.value)}
+                      className="text-right tabular-nums"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <RequiredLabel htmlFor="transferFeeType">
+                        Fee Type
                       </RequiredLabel>
                       <Select
-                        value={transferTargetAccountId}
-                        onValueChange={setTransferTargetAccountId}
+                        value={transferFeeType}
+                        onValueChange={(val: "none" | "percent" | "fixed") => {
+                          setTransferFeeType(val);
+                          setTransferFeeRate("0");
+                        }}
                       >
-                        <SelectTrigger id="transferTarget">
-                          <SelectValue placeholder="Select Target Account" />
+                        <SelectTrigger id="transferFeeType" className="w-full">
+                          <SelectValue placeholder="Fee type" />
                         </SelectTrigger>
                         <SelectContent>
-                          {accounts
-                            .filter((acc) => acc.id !== transferSourceAccountId)
-                            .map((acc) => (
-                              <SelectItem key={acc.id} value={acc.id}>
-                                {acc.name} (Ks{" "}
-                                {acc.currentBalance.toLocaleString()})
-                              </SelectItem>
-                            ))}
+                          <SelectItem value="none">No Fee</SelectItem>
+                          <SelectItem value="percent">Percent (%)</SelectItem>
+                          <SelectItem value="fixed">Fixed (Ks)</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
 
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="transferAmount" required>
-                        Amount (Ks)
+                    <div className="space-y-1.5">
+                      <RequiredLabel htmlFor="transferFeeRate">
+                        {transferFeeType === "percent"
+                          ? "Rate (%)"
+                          : "Fee (Ks)"}
                       </RequiredLabel>
                       <Input
-                        id="transferAmount"
-                        type="number"
-                        min="1"
-                        placeholder="50000"
-                        value={transferAmount}
-                        onChange={(e) => setTransferAmount(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <RequiredLabel htmlFor="transferFeeType">
-                          Fee Type
-                        </RequiredLabel>
-                        <Select
-                          value={transferFeeType}
-                          onValueChange={(
-                            val: "none" | "percent" | "fixed",
-                          ) => {
-                            setTransferFeeType(val);
-                            setTransferFeeRate("0");
-                          }}
-                        >
-                          <SelectTrigger id="transferFeeType">
-                            <SelectValue placeholder="Select Fee Type" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="none">No Fee</SelectItem>
-                            <SelectItem value="percent">
-                              Percentage (%)
-                            </SelectItem>
-                            <SelectItem value="fixed">
-                              Fixed Amount (Ks)
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="space-y-1">
-                        <RequiredLabel htmlFor="transferFeeRate">
-                          {transferFeeType === "percent"
-                            ? "Rate (%)"
-                            : "Fee (Ks)"}
-                        </RequiredLabel>
-                        <Input
-                          id="transferFeeRate"
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          disabled={transferFeeType === "none"}
-                          value={transferFeeRate}
-                          onChange={(e) => setTransferFeeRate(e.target.value)}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Calculated Fee Summary */}
-                    {transferFeeType !== "none" && (
-                      <div className="bg-muted/40 p-2.5 rounded border border-border/60 text-xs space-y-1">
-                        <div className="flex justify-between">
-                          <span className="text-muted-foreground">
-                            Transfer Amount:
-                          </span>
-                          <span className="font-semibold">
-                            Ks{" "}
-                            {(parseFloat(transferAmount) || 0).toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-muted-foreground">
-                            Transfer Fee:
-                          </span>
-                          <span className="font-semibold text-rose-600">
-                            Ks {transferFeeAmount.toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="flex justify-between border-t border-border/60 pt-1 text-sm font-bold mt-1">
-                          <span>Total Source Deduction:</span>
-                          <span className="text-primary">
-                            Ks{" "}
-                            {(
-                              (parseFloat(transferAmount) || 0) +
-                              transferFeeAmount
-                            ).toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="transferReason" required>
-                        Reason / Note
-                      </RequiredLabel>
-                      <Input
-                        id="transferReason"
-                        placeholder="E.g., Float rebalancing, settlement"
-                        value={transferReason}
-                        onChange={(e) => setTransferReason(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <DialogFooter className="pt-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => setTransferDialogOpen(false)}
-                        disabled={transferring}
-                      >
-                        Cancel
-                      </Button>
-                      <Button type="submit" disabled={transferring}>
-                        {transferring ? "Transferring..." : "Confirm Transfer"}
-                      </Button>
-                    </DialogFooter>
-                  </form>
-                </DialogContent>
-              </Dialog>
-
-              <Dialog
-                open={createDialogOpen}
-                onOpenChange={setCreateDialogOpen}
-              >
-                <DialogTrigger asChild>
-                  <Button className="flex items-center gap-2">
-                    <Plus className="h-4 w-4" /> Add Account
-                  </Button>
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-[400px]">
-                  <DialogHeader>
-                    <DialogTitle>Add Financial Account</DialogTitle>
-                    <DialogDescription>
-                      Create a new named account for tracking sale transaction
-                      entries.
-                    </DialogDescription>
-                  </DialogHeader>
-                  <form
-                    onSubmit={handleCreateAccount}
-                    className="space-y-4 py-4 font-sans text-sm"
-                  >
-                    {createError && (
-                      <Alert variant="destructive">
-                        <AlertDescription>{createError}</AlertDescription>
-                      </Alert>
-                    )}
-
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="accName" required>
-                        Account Name
-                      </RequiredLabel>
-                      <Input
-                        id="accName"
-                        placeholder="E.g., WavePay, CityCash"
-                        value={newAccountName}
-                        onChange={(e) => setNewAccountName(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <RequiredLabel htmlFor="accInitial" required>
-                        Initial Balance (Ks)
-                      </RequiredLabel>
-                      <Input
-                        id="accInitial"
+                        id="transferFeeRate"
                         type="number"
                         min="0"
-                        placeholder="0"
-                        value={newAccountInitialBalance}
-                        onChange={(e) =>
-                          setNewAccountInitialBalance(e.target.value)
-                        }
-                        required
+                        step="0.01"
+                        disabled={transferFeeType === "none"}
+                        value={transferFeeRate}
+                        onChange={(e) => setTransferFeeRate(e.target.value)}
+                        className="text-right tabular-nums"
                       />
                     </div>
+                  </div>
 
-                    <DialogFooter className="pt-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        onClick={() => setCreateDialogOpen(false)}
-                        disabled={creating}
-                      >
-                        Cancel
-                      </Button>
-                      <Button type="submit" disabled={creating}>
-                        {creating ? "Creating..." : "Create Account"}
-                      </Button>
-                    </DialogFooter>
-                  </form>
-                </DialogContent>
-              </Dialog>
-            </div>
-          )}
+                  {transferFeeType !== "none" && (
+                    <div className="bg-muted/40 px-3 py-2 rounded-md border border-border text-xs space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Amount</span>
+                        <span className="tabular-nums font-medium">
+                          Ks{" "}
+                          {(parseFloat(transferAmount) || 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Fee</span>
+                        <span className="tabular-nums font-medium text-destructive">
+                          Ks {transferFeeAmount.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between border-t border-border pt-1 text-[13px] font-semibold">
+                        <span>Total Deducted</span>
+                        <span className="tabular-nums">
+                          Ks{" "}
+                          {(
+                            (parseFloat(transferAmount) || 0) +
+                            transferFeeAmount
+                          ).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="transferReason" required>
+                      Reason
+                    </RequiredLabel>
+                    <Input
+                      id="transferReason"
+                      placeholder="Float rebalancing, settlement"
+                      value={transferReason}
+                      onChange={(e) => setTransferReason(e.target.value)}
+                      required
+                    />
+                  </div>
+                </form>
+                <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setTransferDialogOpen(false)}
+                    disabled={transferring}
+                    className="flex-1 sm:flex-none h-10 sm:h-7"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    form="transfer-funds-form"
+                    size="sm"
+                    disabled={transferring}
+                    className="flex-1 sm:flex-none h-10 sm:h-7"
+                  >
+                    {transferring ? "Transferring..." : "Confirm"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+
+            <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+              <DialogTrigger asChild>
+                <Button size="sm">
+                  <Plus className="h-3.5 w-3.5" />
+                  New Account
+                </Button>
+              </DialogTrigger>
+              <DialogContent
+                aria-describedby={undefined}
+                className="sm:max-w-[400px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+              >
+                <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+                  <DialogTitle className="text-sm font-semibold">
+                    New Account
+                  </DialogTitle>
+                </DialogHeader>
+                <form
+                  id="create-account-form"
+                  onSubmit={handleCreateAccount}
+                  className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+                >
+                  {createError && (
+                    <Alert variant="destructive" className="py-2">
+                      <AlertDescription className="text-xs">
+                        {createError}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="accName" required>
+                      Account Name
+                    </RequiredLabel>
+                    <Input
+                      id="accName"
+                      placeholder="WavePay, CityCash"
+                      value={newAccountName}
+                      onChange={(e) => setNewAccountName(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="accInitial" required>
+                      Initial Balance (Ks)
+                    </RequiredLabel>
+                    <Input
+                      id="accInitial"
+                      type="number"
+                      min="0"
+                      placeholder="0"
+                      value={newAccountInitialBalance}
+                      onChange={(e) =>
+                        setNewAccountInitialBalance(e.target.value)
+                      }
+                      className="text-right tabular-nums"
+                      required
+                    />
+                  </div>
+                </form>
+                <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCreateDialogOpen(false)}
+                    disabled={creating}
+                    className="flex-1 sm:flex-none h-10 sm:h-7"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    form="create-account-form"
+                    size="sm"
+                    disabled={creating}
+                    className="flex-1 sm:flex-none h-10 sm:h-7"
+                  >
+                    {creating ? "Creating..." : "Create Account"}
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </div>
         </div>
 
+        {/* Status Alerts */}
         {syncSuccess && (
-          <Alert className="bg-emerald-500/10 text-emerald-600 border-emerald-500/25 dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30 font-sans">
-            <AlertTitle className="text-xs font-semibold">Success</AlertTitle>
+          <Alert className="py-2 bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:text-emerald-400">
             <AlertDescription className="text-xs">
-              All account balances successfully recalculated and synchronized
-              with historical sales.
+              Account balances recalculated and synchronized with historical
+              transactions.
             </AlertDescription>
           </Alert>
         )}
 
         {syncError && (
-          <Alert variant="destructive" className="font-sans">
-            <AlertTitle className="text-xs font-semibold">
-              Error Syncing Balances
-            </AlertTitle>
+          <Alert variant="destructive" className="py-2">
             <AlertDescription className="text-xs">{syncError}</AlertDescription>
           </Alert>
         )}
 
-        {/* Metrics Grid */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card className="border-border shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-              <CardTitle className="text-sm font-medium font-sans">
-                Total Liquidity
-              </CardTitle>
-              <Wallet className="h-4 w-4 text-primary" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold font-sans">
-                Ks {totalCash.toLocaleString()}
-              </div>
-              <p className="text-xs text-muted-foreground font-sans mt-1">
-                Sum of current balances
-              </p>
-            </CardContent>
-          </Card>
+        {loadError !== null && (
+          <DataErrorState
+            error={loadError}
+            context="accounts data"
+            variant="banner"
+            onRetry={handleRetryLoad}
+            retrying={loadingAccounts || loadingAdjustments}
+            onDismiss={() => setLoadError(null)}
+          />
+        )}
 
-          <Card className="border-border shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-              <CardTitle className="text-sm font-medium font-sans">
-                Initial Capital Base
-              </CardTitle>
-              <Calendar className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold font-sans">
-                Ks {totalInitialCash.toLocaleString()}
-              </div>
-              <p className="text-xs text-muted-foreground font-sans mt-1">
-                Sum of starting balances
-              </p>
-            </CardContent>
-          </Card>
+        {actionError !== null && (
+          <DataErrorState
+            error={actionError}
+            context="account adjustment"
+            variant="banner"
+            onDismiss={() => setActionError(null)}
+          />
+        )}
 
-          <Card className="border-border shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-              <CardTitle className="text-sm font-medium font-sans">
-                Total Expenses (Paid)
-              </CardTitle>
-              <ArrowDownLeft className="h-4 w-4 text-rose-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold font-sans text-rose-600 dark:text-rose-400">
-                Ks {totalExpensesFromAccounts.toLocaleString()}
-              </div>
-              <p className="text-xs text-muted-foreground font-sans mt-1">
-                Deducted from account floats
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card className="border-border shadow-sm">
-            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-              <CardTitle className="text-sm font-medium font-sans">
-                Net Cash Growth
-              </CardTitle>
-              <TrendingUp
-                className={`h-4 w-4 ${netCashFlow >= 0 ? "text-emerald-500" : "text-rose-500"}`}
-              />
-            </CardHeader>
-            <CardContent>
-              <div
-                className={`text-2xl font-bold font-sans ${netCashFlow >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}
-              >
-                {netCashFlow >= 0 ? "+" : ""}Ks {netCashFlow.toLocaleString()}
-              </div>
-              <p className="text-xs text-muted-foreground font-sans mt-1">
-                Sales & float flow additions
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Dynamic Detail Cards */}
-        {loadingAccounts ? (
-          <div className="flex justify-center items-center py-12">
-            <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {accounts.map((acc) => {
-              const growth = acc.currentBalance - acc.initialBalance;
-              return (
-                <Card
-                  key={acc.id}
-                  className="border-border shadow-sm bg-card hover:shadow-md transition-shadow"
-                >
-                  <CardHeader className="pb-2 flex flex-row items-start justify-between space-y-0">
-                    <div>
-                      <CardTitle className="text-md font-bold font-sans capitalize">
-                        {acc.name}
-                      </CardTitle>
-                      <CardDescription className="text-xs font-sans">
-                        Created{" "}
-                        {acc.createdAt
-                          ? new Date(acc.createdAt).toLocaleDateString()
-                          : "-"}
-                      </CardDescription>
-                    </div>
-                    {profile?.role === "admin" && (
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                        onClick={() => handleOpenEditAccount(acc)}
-                        title="Edit Account Name"
-                      >
-                        <Edit className="h-4 w-4" />
-                      </Button>
-                    )}
-                  </CardHeader>
-                  <CardContent className="space-y-2">
-                    <div className="flex justify-between items-center text-sm border-b border-border/40 pb-1">
-                      <span className="text-muted-foreground flex items-center">
-                        Initial Balance
-                        <TooltipHelper content="The starting capital/float base when this account was created." />
-                      </span>
-                      <span className="font-semibold text-muted-foreground">
-                        Ks {acc.initialBalance.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="flex justify-between items-center text-sm border-b border-border/40 pb-1">
-                      <span className="text-muted-foreground font-sans flex items-center">
-                        Current Balance
-                        <TooltipHelper content="Initial Balance + Total Cash In - Total Cash Out." />
-                      </span>
-                      <span className="font-bold text-foreground">
-                        Ks {acc.currentBalance.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="flex justify-between items-center text-xs border-b border-border/40 pb-1">
-                      <span className="text-muted-foreground flex items-center">
-                        Total Cash In
-                        <TooltipHelper content="Sales income (product sales & paid service installments) + custom income + manual cash-in adjustments." />
-                      </span>
-                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                        Ks {(cashInByAccount[acc.id] || 0).toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="flex justify-between items-center text-xs">
-                      <span className="text-muted-foreground flex items-center">
-                        Total Cash Out
-                        <TooltipHelper content="Operational expenses paid from this account + manual cash-out adjustments." />
-                      </span>
-                      <span className="font-semibold text-rose-600 dark:text-rose-400">
-                        Ks {(cashOutByAccount[acc.id] || 0).toLocaleString()}
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
-              );
-            })}
+        {/* Per-Account Balance Cards */}
+        {!loadingAccounts && accounts.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {accounts.map((acc) => (
+              <Card key={acc.id} className="border-border shadow-sm bg-card">
+                <CardHeader className="pb-2 flex flex-row items-start justify-between space-y-0">
+                  <div className="min-w-0">
+                    <CardTitle className="text-sm font-semibold font-sans truncate capitalize">
+                      {acc.name}
+                    </CardTitle>
+                    <p className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
+                      Initial Ks {acc.initialBalance.toLocaleString()}
+                    </p>
+                  </div>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground shrink-0 -mr-1 -mt-1"
+                    onClick={() => handleOpenEditAccount(acc)}
+                    title="Edit account"
+                    aria-label="Edit account"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  <div className="text-xl font-bold font-sans tabular-nums text-foreground">
+                    Ks {acc.currentBalance.toLocaleString()}
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums pt-1 border-t border-border/60">
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      +{(cashInByAccount[acc.id] || 0).toLocaleString()}
+                    </span>
+                    <span className="text-rose-600 dark:text-rose-400">
+                      -{(cashOutByAccount[acc.id] || 0).toLocaleString()}
+                    </span>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
           </div>
         )}
 
-        {/* Tabs for detailed lists */}
-        <Tabs defaultValue="accounts" className="w-full">
+        {/* Tabs for Accounts Table & Adjustment Log */}
+        <Tabs defaultValue="accounts" className="w-full space-y-3">
           <TabsList>
-            <TabsTrigger value="accounts">Accounts Table</TabsTrigger>
-            <TabsTrigger value="adjustments">
-              Adjustment Log History
+            <TabsTrigger value="accounts" className="text-xs">
+              Accounts Table
+            </TabsTrigger>
+            <TabsTrigger value="adjustments" className="text-xs">
+              Adjustment Log ({adjustments.length})
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="accounts" className="mt-4 pt-1">
-            <Card className="border border-border shadow-sm p-0">
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Account Name</TableHead>
-                      <TableHead className="text-right">
-                        Initial Balance
-                      </TableHead>
-                      <TableHead className="text-right">
-                        Current Balance
-                      </TableHead>
-                      <TableHead className="text-right">
-                        Total Cash In
-                      </TableHead>
-                      <TableHead className="text-right">
-                        Total Cash Out
-                      </TableHead>
-                      <TableHead className="text-right">
-                        Total Growth Flow
-                      </TableHead>
-                      <TableHead>Created Date</TableHead>
+          <TabsContent value="accounts" className="mt-0">
+            <div className="rounded-lg border border-border bg-card overflow-hidden">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                      Account
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                      Initial Balance
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                      Current Balance
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                      Cash In
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                      Cash Out
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                      Net Flow
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[110px]">
+                      Created
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[64px]">
+                      Actions
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loadingAccounts ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell
+                        colSpan={8}
+                        className="h-32 text-center text-xs text-muted-foreground"
+                      >
+                        <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
+                        Loading accounts...
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {loadingAccounts ? (
-                      <TableRow>
-                        <TableCell colSpan={6} className="text-center py-8">
-                          <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent mx-auto" />
-                        </TableCell>
-                      </TableRow>
-                    ) : accounts.length === 0 ? (
-                      <TableRow>
-                        <TableCell
-                          colSpan={6}
-                          className="text-center py-8 text-muted-foreground italic"
-                        >
-                          No financial accounts configured.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      accounts.map((acc) => {
-                        const growth = acc.currentBalance - acc.initialBalance;
-                        return (
-                          <TableRow key={acc.id}>
-                            <TableCell className="font-semibold capitalize">
-                              {acc.name}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              Ks {acc.initialBalance.toLocaleString()}
-                            </TableCell>
-                            <TableCell className="text-right font-bold text-foreground">
-                              Ks {acc.currentBalance.toLocaleString()}
-                            </TableCell>
-                            <TableCell className="text-right font-semibold text-emerald-600 dark:text-emerald-400">
-                              Ks{" "}
-                              {(cashInByAccount[acc.id] || 0).toLocaleString()}
-                            </TableCell>
-                            <TableCell className="text-right font-semibold text-rose-600 dark:text-rose-400">
-                              Ks{" "}
-                              {(cashOutByAccount[acc.id] || 0).toLocaleString()}
-                            </TableCell>
-                            <TableCell
-                              className={`text-right font-semibold ${growth >= 0 ? "text-emerald-600" : "text-rose-600"}`}
+                  ) : loadError !== null && accounts.length === 0 ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={8} className="p-0">
+                        <DataErrorState
+                          error={loadError}
+                          context="accounts"
+                          variant="inline"
+                          onRetry={handleRetryLoad}
+                          retrying={loadingAccounts}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ) : accounts.length === 0 ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell
+                        colSpan={8}
+                        className="h-32 text-center text-xs text-muted-foreground"
+                      >
+                        No financial accounts configured.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    accounts.map((acc) => {
+                      const growth = acc.currentBalance - acc.initialBalance;
+                      return (
+                        <TableRow key={acc.id}>
+                          <TableCell className="px-3 py-2 text-[13px] font-medium capitalize">
+                            {acc.name}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-[13px] text-right tabular-nums text-muted-foreground">
+                            Ks {acc.initialBalance.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-[13px] text-right tabular-nums font-medium text-foreground">
+                            Ks {acc.currentBalance.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-[13px] text-right tabular-nums text-emerald-600 dark:text-emerald-400">
+                            Ks {(cashInByAccount[acc.id] || 0).toLocaleString()}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-[13px] text-right tabular-nums text-rose-600 dark:text-rose-400">
+                            Ks {(cashOutByAccount[acc.id] || 0).toLocaleString()}
+                          </TableCell>
+                          <TableCell
+                            className={`px-3 py-2 text-[13px] text-right tabular-nums font-medium ${
+                              growth >= 0
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {growth >= 0 ? "+" : ""}Ks {growth.toLocaleString()}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-[13px] text-muted-foreground tabular-nums whitespace-nowrap">
+                            {formatDate(acc.createdAt)}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-right">
+                            <Button
+                              onClick={() => handleOpenEditAccount(acc)}
+                              size="icon-sm"
+                              variant="ghost"
+                              className="text-muted-foreground hover:text-foreground"
+                              title="Edit account"
+                              aria-label="Edit account"
                             >
-                              {growth >= 0 ? "+" : ""}Ks{" "}
-                              {growth.toLocaleString()}
-                            </TableCell>
-                            <TableCell className="text-xs text-muted-foreground">
-                              {acc.createdAt
-                                ? new Date(acc.createdAt).toLocaleDateString()
-                                : "-"}
-                            </TableCell>
-                          </TableRow>
-                        );
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </Card>
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
           </TabsContent>
 
-          <TabsContent value="adjustments" className="mt-4 pt-1">
-            <Card className="border border-border shadow-sm p-0">
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Account</TableHead>
-                      <TableHead>Adjustment Type</TableHead>
-                      <TableHead className="text-right">Amount</TableHead>
-                      <TableHead>Reason</TableHead>
-                      <TableHead>Adjusted By</TableHead>
-                      <TableHead>Date & Time</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+          <TabsContent value="adjustments" className="mt-0">
+            <div className="rounded-lg border border-border bg-card overflow-hidden">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[148px]">
+                      Date & Time
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                      Account
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[140px]">
+                      Type
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                      Reason
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
+                      By
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
+                      Amount
+                    </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[80px]">
+                      Actions
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loadingAdjustments ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell
+                        colSpan={7}
+                        className="h-32 text-center text-xs text-muted-foreground"
+                      >
+                        <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
+                        Loading adjustments...
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {loadingAdjustments ? (
-                      <TableRow>
-                        <TableCell colSpan={7} className="text-center py-8">
-                          <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary border-t-transparent mx-auto" />
-                        </TableCell>
-                      </TableRow>
-                    ) : adjustments.length === 0 ? (
-                      <TableRow>
-                        <TableCell
-                          colSpan={7}
-                          className="text-center py-8 text-muted-foreground italic"
-                        >
-                          No adjustments have been recorded yet.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      adjustments.map((adj) => (
+                  ) : loadError !== null && adjustments.length === 0 ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell colSpan={7} className="p-0">
+                        <DataErrorState
+                          error={loadError}
+                          context="account adjustments"
+                          variant="inline"
+                          onRetry={handleRetryLoad}
+                          retrying={loadingAdjustments}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ) : adjustments.length === 0 ? (
+                    <TableRow className="hover:bg-transparent">
+                      <TableCell
+                        colSpan={7}
+                        className="h-32 text-center text-xs text-muted-foreground"
+                      >
+                        No adjustments recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    adjustments.map((adj) => {
+                      const badge = getAdjustmentBadge(adj.type);
+                      const BadgeIcon = badge.icon;
+                      return (
                         <TableRow key={adj.id}>
-                          <TableCell className="font-semibold capitalize">
+                          <TableCell className="px-3 py-2 text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                            {formatDateTime(adj.createdAt)}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-[13px] font-medium capitalize">
                             {adj.accountName}
                           </TableCell>
-                          <TableCell>
-                            <div className="flex flex-col gap-1 items-start">
-                              {adj.type === "in" ? (
-                                <Badge className="bg-emerald-100 hover:bg-emerald-100 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-400 border-none font-sans font-normal gap-1">
-                                  <ArrowUpRight className="h-3 w-3" /> Cash In
-                                </Badge>
-                              ) : (
-                                <Badge className="bg-rose-100 hover:bg-rose-100 text-rose-800 dark:bg-rose-950/30 dark:text-rose-400 border-none font-sans font-normal gap-1">
-                                  <ArrowDownLeft className="h-3 w-3" /> Cash Out
-                                </Badge>
-                              )}
+                          <TableCell className="px-3 py-2">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge
+                                variant="outline"
+                                className={badge.className}
+                              >
+                                {BadgeIcon && (
+                                  <BadgeIcon className="h-3 w-3" />
+                                )}
+                                {badge.label}
+                              </Badge>
                               {adj.isTransfer && (
                                 <Badge
                                   variant="outline"
-                                  className="text-[10px] px-1.5 py-0 h-4 bg-purple-50 text-purple-700 border-purple-200 font-sans font-normal dark:bg-purple-950/20 dark:text-purple-400 dark:border-purple-800/30"
+                                  className="rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-purple-500/20 bg-purple-500/10 text-purple-700 dark:text-purple-400"
                                 >
                                   Transfer
                                 </Badge>
                               )}
                             </div>
                           </TableCell>
-                          <TableCell className="text-right font-semibold">
-                            Ks {adj.amount.toLocaleString()}
-                          </TableCell>
                           <TableCell
-                            className="max-w-xs truncate"
+                            className="px-3 py-2 text-[13px] text-muted-foreground max-w-[240px] truncate"
                             title={adj.reason}
                           >
                             {adj.reason}
                           </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
+                          <TableCell className="px-3 py-2 text-xs text-muted-foreground truncate max-w-[160px]">
                             {adj.createdByEmail}
                           </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            {adj.createdAt
-                              ? new Date(adj.createdAt).toLocaleString()
-                              : "-"}
+                          <TableCell className="px-3 py-2 text-[13px] font-medium text-right tabular-nums whitespace-nowrap">
+                            Ks {adj.amount.toLocaleString()}
                           </TableCell>
-                          <TableCell className="text-right">
-                            <div className="flex justify-end gap-2">
+                          <TableCell className="px-3 py-2 text-right">
+                            <div className="flex justify-end items-center gap-0.5">
                               <Button
                                 onClick={() => handleOpenEditAdjustment(adj)}
-                                size="icon"
-                                variant="outline"
-                                className="h-8 w-8 text-primary border-border"
-                                disabled={adj.isTransfer}
+                                size="icon-sm"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-foreground"
+                                disabled={
+                                  adj.isTransfer ||
+                                  (adj.type as string) === "initial_balance"
+                                }
                                 title={
                                   adj.isTransfer
                                     ? "Transfers cannot be edited"
-                                    : "Edit Adjustment"
+                                    : (adj.type as string) === "initial_balance"
+                                      ? "Initial balance logs cannot be edited"
+                                      : "Edit adjustment"
                                 }
+                                aria-label="Edit adjustment"
                               >
-                                <Edit className="h-4 w-4" />
+                                <Pencil className="h-3.5 w-3.5" />
                               </Button>
                               <Button
                                 onClick={() => triggerDeleteAdjustment(adj.id)}
-                                size="icon"
-                                variant="outline"
-                                className="h-8 w-8 text-destructive hover:bg-destructive/10 border-destructive/20"
+                                size="icon-sm"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                                 title={
                                   adj.isTransfer
-                                    ? "Delete Transfer (Revert Both)"
-                                    : "Delete Adjustment"
+                                    ? "Delete transfer (revert both)"
+                                    : "Delete adjustment"
                                 }
+                                aria-label="Delete adjustment"
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <Trash2 className="h-3.5 w-3.5" />
                               </Button>
                             </div>
                           </TableCell>
                         </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </Card>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
           </TabsContent>
         </Tabs>
       </div>
 
       {/* Edit Account Dialog */}
       <Dialog open={editAccountOpen} onOpenChange={setEditAccountOpen}>
-        <DialogContent className="sm:max-w-[400px]">
-          <DialogHeader>
-            <DialogTitle>Edit Account Details</DialogTitle>
-            <DialogDescription>
-              Modify the financial account name or initial float balance.
-            </DialogDescription>
+        <DialogContent
+          aria-describedby={undefined}
+          className="sm:max-w-[400px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+        >
+          <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+            <DialogTitle className="text-sm font-semibold">
+              Edit Account
+            </DialogTitle>
           </DialogHeader>
           {editingAccount && (
-            <form
-              onSubmit={handleUpdateAccount}
-              className="space-y-4 py-4 font-sans text-sm"
-            >
-              {editAccountError && (
-                <Alert variant="destructive">
-                  <AlertDescription>{editAccountError}</AlertDescription>
-                </Alert>
-              )}
-              <div className="space-y-1">
-                <RequiredLabel htmlFor="editAccName" required>
-                  Account Name
-                </RequiredLabel>
-                <Input
-                  id="editAccName"
-                  value={editAccountName}
-                  onChange={(e) => setEditAccountName(e.target.value)}
-                  placeholder="E.g., WavePay, CityCash"
-                  required
-                />
-              </div>
-              <div className="space-y-1">
-                <RequiredLabel htmlFor="editAccInitial" required>
-                  Initial Balance (Ks)
-                </RequiredLabel>
-                <Input
-                  id="editAccInitial"
-                  type="number"
-                  min="0"
-                  placeholder="0"
-                  value={editAccountInitialBalance}
-                  onChange={(e) => setEditAccountInitialBalance(e.target.value)}
-                  required
-                />
-              </div>
-              <DialogFooter className="pt-2">
+            <>
+              <form
+                id="edit-account-form"
+                onSubmit={handleUpdateAccount}
+                className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+              >
+                {editAccountError && (
+                  <Alert variant="destructive" className="py-2">
+                    <AlertDescription className="text-xs">
+                      {editAccountError}
+                    </AlertDescription>
+                  </Alert>
+                )}
+                <div className="space-y-1.5">
+                  <RequiredLabel htmlFor="editAccName" required>
+                    Account Name
+                  </RequiredLabel>
+                  <Input
+                    id="editAccName"
+                    value={editAccountName}
+                    onChange={(e) => setEditAccountName(e.target.value)}
+                    placeholder="WavePay, CityCash"
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <RequiredLabel htmlFor="editAccInitial" required>
+                    Initial Balance (Ks)
+                  </RequiredLabel>
+                  <Input
+                    id="editAccInitial"
+                    type="number"
+                    min="0"
+                    placeholder="0"
+                    value={editAccountInitialBalance}
+                    onChange={(e) =>
+                      setEditAccountInitialBalance(e.target.value)
+                    }
+                    className="text-right tabular-nums"
+                    required
+                  />
+                </div>
+              </form>
+              <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
+                  size="sm"
                   onClick={() => setEditAccountOpen(false)}
                   disabled={updatingAccount}
+                  className="flex-1 sm:flex-none h-10 sm:h-7"
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={updatingAccount}>
+                <Button
+                  type="submit"
+                  form="edit-account-form"
+                  size="sm"
+                  disabled={updatingAccount}
+                  className="flex-1 sm:flex-none h-10 sm:h-7"
+                >
                   {updatingAccount ? "Saving..." : "Save Changes"}
                 </Button>
               </DialogFooter>
-            </form>
+            </>
           )}
         </DialogContent>
       </Dialog>
 
       {/* Edit Adjustment Dialog */}
       <Dialog open={editAdjOpen} onOpenChange={setEditAdjOpen}>
-        <DialogContent className="sm:max-w-[450px]">
-          <DialogHeader>
-            <DialogTitle>Edit Account Adjustment</DialogTitle>
-            <DialogDescription>
-              Modify the balance adjustment details.
-            </DialogDescription>
+        <DialogContent
+          aria-describedby={undefined}
+          className="sm:max-w-[440px] p-0 gap-0 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+        >
+          <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+            <DialogTitle className="text-sm font-semibold">
+              Edit Adjustment
+            </DialogTitle>
           </DialogHeader>
           {editingAdj && (
-            <form
-              onSubmit={handleUpdateAdjustment}
-              className="space-y-4 py-4 font-sans text-sm"
-            >
-              {editAdjError && (
-                <Alert variant="destructive">
-                  <AlertDescription>{editAdjError}</AlertDescription>
-                </Alert>
-              )}
+            <>
+              <form
+                id="edit-adjustment-form"
+                onSubmit={handleUpdateAdjustment}
+                className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3.5"
+              >
+                {editAdjError && (
+                  <Alert variant="destructive" className="py-2">
+                    <AlertDescription className="text-xs">
+                      {editAdjError}
+                    </AlertDescription>
+                  </Alert>
+                )}
 
-              <div className="space-y-1">
-                <RequiredLabel htmlFor="editAdjAccount" required>
-                  Select Account
-                </RequiredLabel>
-                <Select
-                  value={editAdjAccountId}
-                  onValueChange={setEditAdjAccountId}
-                >
-                  <SelectTrigger id="editAdjAccount">
-                    <SelectValue placeholder="Select Account" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {accounts.map((acc) => (
-                      <SelectItem key={acc.id} value={acc.id}>
-                        {acc.name} (Ks {acc.currentBalance.toLocaleString()})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                <div className="space-y-1.5">
+                  <RequiredLabel htmlFor="editAdjAccount" required>
+                    Account
+                  </RequiredLabel>
+                  <Select
+                    value={editAdjAccountId}
+                    onValueChange={setEditAdjAccountId}
+                  >
+                    <SelectTrigger id="editAdjAccount" className="w-full">
+                      <SelectValue placeholder="Select account" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {accounts.map((acc) => (
+                        <SelectItem key={acc.id} value={acc.id}>
+                          {acc.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
 
-              <div className="space-y-1">
-                <RequiredLabel htmlFor="editAdjType" required>
-                  Adjustment Type
-                </RequiredLabel>
-                <Select
-                  value={editAdjType}
-                  onValueChange={(val: "in" | "out") => setEditAdjType(val)}
-                >
-                  <SelectTrigger id="editAdjType">
-                    <SelectValue placeholder="Select Type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="in">Cash In (+)</SelectItem>
-                    <SelectItem value="out">Cash Out (-)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="editAdjType" required>
+                      Type
+                    </RequiredLabel>
+                    <Select
+                      value={editAdjType}
+                      onValueChange={(val: "in" | "out") => setEditAdjType(val)}
+                    >
+                      <SelectTrigger id="editAdjType" className="w-full">
+                        <SelectValue placeholder="Select type" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="in">Cash In (+)</SelectItem>
+                        <SelectItem value="out">Cash Out (-)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
 
-              <div className="space-y-1">
-                <RequiredLabel htmlFor="editAdjAmount" required>
-                  Amount (Ks)
-                </RequiredLabel>
-                <Input
-                  id="editAdjAmount"
-                  type="number"
-                  min="1"
-                  placeholder="10000"
-                  value={editAdjAmount}
-                  onChange={(e) => setEditAdjAmount(e.target.value)}
-                  required
-                />
-              </div>
+                  <div className="space-y-1.5">
+                    <RequiredLabel htmlFor="editAdjAmount" required>
+                      Amount (Ks)
+                    </RequiredLabel>
+                    <Input
+                      id="editAdjAmount"
+                      type="number"
+                      min="1"
+                      placeholder="0"
+                      value={editAdjAmount}
+                      onChange={(e) => setEditAdjAmount(e.target.value)}
+                      className="text-right tabular-nums"
+                      required
+                    />
+                  </div>
+                </div>
 
-              <div className="space-y-1">
-                <RequiredLabel htmlFor="editAdjReason" required>
-                  Reason / Note
-                </RequiredLabel>
-                <Input
-                  id="editAdjReason"
-                  placeholder="E.g., Opening cache float, error correction"
-                  value={editAdjReason}
-                  onChange={(e) => setEditAdjReason(e.target.value)}
-                  required
-                />
-              </div>
-
-              <DialogFooter className="pt-2">
+                <div className="space-y-1.5">
+                  <RequiredLabel htmlFor="editAdjReason" required>
+                    Reason
+                  </RequiredLabel>
+                  <Input
+                    id="editAdjReason"
+                    placeholder="Opening float, correction"
+                    value={editAdjReason}
+                    onChange={(e) => setEditAdjReason(e.target.value)}
+                    required
+                  />
+                </div>
+              </form>
+              <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end gap-2">
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
+                  size="sm"
                   onClick={() => setEditAdjOpen(false)}
                   disabled={updatingAdj}
+                  className="flex-1 sm:flex-none h-10 sm:h-7"
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={updatingAdj}>
+                <Button
+                  type="submit"
+                  form="edit-adjustment-form"
+                  size="sm"
+                  disabled={updatingAdj}
+                  className="flex-1 sm:flex-none h-10 sm:h-7"
+                >
                   {updatingAdj ? "Saving..." : "Save Changes"}
                 </Button>
               </DialogFooter>
-            </form>
+            </>
           )}
         </DialogContent>
       </Dialog>
