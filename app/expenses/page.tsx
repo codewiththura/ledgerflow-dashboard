@@ -65,6 +65,14 @@ import {
   filterAccountsForRole,
   getDefaultAccountIdForRole,
 } from "@/lib/account-access";
+import {
+  canChangeVisibility,
+  canModifyScopedRecord,
+  enforceSharedVisibility,
+  isAdminRole,
+  requiresSharedScope,
+} from "@/lib/permissions";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 import { validateExpenseInput } from "@/lib/expense-utils";
 import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 
@@ -106,7 +114,7 @@ function ExpenseFormDialog({
   onSaved,
 }: ExpenseFormDialogProps) {
   const isEdit = mode === "edit";
-  const isAdmin = userRole === "admin";
+  const canToggleVisibility = canChangeVisibility(userRole);
 
   const [title, setTitle] = useState(isEdit ? expense?.title || "" : "");
   const [amount, setAmount] = useState(
@@ -156,20 +164,21 @@ function ExpenseFormDialog({
     setSubmitting(true);
     try {
       if (isEdit && expense) {
-        const updatedFields: Partial<Expense> = {
+        const updatedFields = {
           title: title.trim(),
           amount: validation.parsedAmount,
           date,
           note: note.trim(),
           expenseType,
           accountId: activeAccountId,
+          shared: enforceSharedVisibility(userRole, visibility === "Shared"),
         };
-        if (isAdmin) {
-          updatedFields.shared = visibility === "Shared";
-        }
         await updateExpenseTransaction(expense.id, updatedFields, expense);
       } else {
-        const isShared = isAdmin ? visibility === "Shared" : true;
+        const isShared = enforceSharedVisibility(
+          userRole,
+          visibility === "Shared"
+        );
         await createExpenseTransaction(
           {
             title: title.trim(),
@@ -188,13 +197,12 @@ function ExpenseFormDialog({
       onOpenChange(false);
       await onSaved();
     } catch (err: unknown) {
-      console.error("Error saving expense:", err);
+      console.warn("Error saving expense:", err);
       setFormError(
-        err instanceof Error
-          ? err.message
-          : isEdit
-            ? "Failed to update expense."
-            : "Failed to save expense."
+        getActionErrorMessage(
+          err,
+          isEdit ? "Failed to update expense." : "Failed to save expense."
+        )
       );
     } finally {
       setSubmitting(false);
@@ -328,7 +336,7 @@ function ExpenseFormDialog({
             />
           </div>
 
-          {isAdmin && (
+          {canToggleVisibility && (
             <div className="space-y-1.5">
               <RequiredLabel htmlFor="exp-visibility" required>
                 Visibility
@@ -384,7 +392,8 @@ function ExpenseFormDialog({
 export default function ExpensesPage() {
   const { profile } = useAuth();
   const { defaultAccountId, formatDate } = useSettings();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = isAdminRole(profile?.role);
+  const canToggleVisibility = canChangeVisibility(profile?.role);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -402,6 +411,7 @@ export default function ExpensesPage() {
   );
 
   React.useEffect(() => {
+    if (!profile) return;
     const q = query(collection(db, "accounts"), orderBy("name", "asc"));
     return onSnapshot(
       q,
@@ -417,7 +427,7 @@ export default function ExpensesPage() {
         setActionError(err);
       }
     );
-  }, []);
+  }, [profile]);
 
   const visibleAccounts = React.useMemo(
     () => filterAccountsForRole(accounts, profile?.role, defaultAccountId),
@@ -434,7 +444,7 @@ export default function ExpensesPage() {
 
   const createExpensesQuery = React.useCallback(() => {
     const constraints: QueryConstraint[] = [];
-    if (profile && !isAdmin) {
+    if (requiresSharedScope(profile?.role)) {
       constraints.push(where("shared", "==", true));
     }
     if (filterStartDate) {
@@ -445,7 +455,7 @@ export default function ExpensesPage() {
     }
     constraints.push(orderBy("date", "desc"));
     return query(collection(db, "expenses"), ...constraints);
-  }, [profile, isAdmin, filterStartDate, filterEndDate]);
+  }, [profile, filterStartDate, filterEndDate]);
 
   const {
     items: expenses,
@@ -501,12 +511,16 @@ export default function ExpensesPage() {
   }, [refresh, search]);
 
   const handleOpenEdit = (expense: Expense) => {
+    if (!canModifyScopedRecord(profile?.role, expense.shared)) {
+      setActionError(new Error("You don't have permission to edit this record."));
+      return;
+    }
     setEditingExpense(expense);
     setEditDialogOpen(true);
   };
 
   const handleToggleVisibility = async (expense: Expense) => {
-    if (!isAdmin) return;
+    if (!canToggleVisibility) return;
     setActionError(null);
     try {
       await updateDoc(doc(db, "expenses", expense.id), {
@@ -528,6 +542,11 @@ export default function ExpensesPage() {
     if (!expenseIdToDelete) return;
     const expenseData = activeItems.find((e) => e.id === expenseIdToDelete);
     if (!expenseData) return;
+    if (!canModifyScopedRecord(profile?.role, expenseData.shared)) {
+      setActionError(new Error("You don't have permission to delete this record."));
+      setDeleteConfirmOpen(false);
+      return;
+    }
 
     setDeleting(true);
     setActionError(null);

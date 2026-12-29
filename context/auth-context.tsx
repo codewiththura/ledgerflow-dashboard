@@ -1,26 +1,28 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { 
-  User as FirebaseUser, 
+import {
+  User as FirebaseUser,
   onAuthStateChanged,
-  signOut as firebaseSignOut
+  signOut as firebaseSignOut,
 } from "firebase/auth";
-import { 
-  doc, 
-  getDoc, 
-  setDoc, 
-  collection, 
-  getDocs, 
-  limit, 
-  query 
+import {
+  doc,
+  getDoc,
+  onSnapshot,
+  setDoc,
+  collection,
+  getDocs,
+  limit,
+  query,
 } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
+import { isValidUserRole, type UserRole } from "@/lib/permissions";
 
 export interface UserProfile {
   uid: string;
   email: string;
-  role: "admin" | "moderator";
+  role: UserRole;
   approved: boolean;
   createdAt: string;
 }
@@ -29,14 +31,31 @@ interface AuthContextType {
   user: FirebaseUser | null;
   profile: UserProfile | null;
   loading: boolean;
+  profileError: unknown;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+}
+
+const PROFILE_STORAGE_KEY = "ledgerflow_profile";
+
+function isValidProfileObject(
+  value: unknown,
+  expectedUid?: string
+): value is UserProfile {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<UserProfile>;
+  if (typeof candidate.uid !== "string" || !candidate.uid) return false;
+  if (expectedUid && candidate.uid !== expectedUid) return false;
+  if (!isValidUserRole(candidate.role)) return false;
+  if (typeof candidate.approved !== "boolean") return false;
+  return true;
 }
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
   profile: null,
   loading: true,
+  profileError: null,
   logout: async () => {},
   refreshProfile: async () => {},
 });
@@ -47,35 +66,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
-
-  // Load profile from localStorage on client mount to avoid hydration mismatch
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const cached = localStorage.getItem("ledgerflow_profile");
-        if (cached) {
-          const parsedProfile = JSON.parse(cached);
-          Promise.resolve().then(() => {
-            setProfile(parsedProfile);
-          });
-        }
-      } catch (e) {
-        console.error("Failed to load profile from localStorage:", e);
-      }
-    }
-  }, []);
+  const [profileError, setProfileError] = useState<unknown>(null);
 
   const saveProfile = (newProfile: UserProfile | null) => {
     setProfile(newProfile);
     if (typeof window !== "undefined") {
       try {
         if (newProfile) {
-          localStorage.setItem("ledgerflow_profile", JSON.stringify(newProfile));
+          localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(newProfile));
         } else {
-          localStorage.removeItem("ledgerflow_profile");
+          localStorage.removeItem(PROFILE_STORAGE_KEY);
         }
       } catch (e) {
-        console.error("Error saving profile to localStorage:", e);
+        console.warn("Error saving profile to localStorage:", e);
       }
     }
   };
@@ -84,60 +87,99 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     const userDocRef = doc(db, "users", uid);
     const userDoc = await getDoc(userDocRef);
     if (userDoc.exists()) {
-      return userDoc.data() as UserProfile;
+      const data = { uid: userDoc.id, ...userDoc.data() };
+      return isValidProfileObject(data, uid) ? data : null;
     }
     return null;
   };
 
   const refreshProfile = async () => {
-    if (user) {
-      try {
-        const updatedProfile = await fetchUserProfile(user.uid);
-        if (updatedProfile) {
-          saveProfile(updatedProfile);
-        }
-      } catch (e) {
-        console.error("Error refreshing user profile:", e);
+    if (!user) return;
+    setProfileError(null);
+    try {
+      const updatedProfile = await fetchUserProfile(user.uid);
+      if (updatedProfile) {
+        saveProfile(updatedProfile);
+      } else {
+        saveProfile(null);
       }
+    } catch (e) {
+      console.warn("Error refreshing user profile:", e);
+      setProfileError(e);
+      throw e;
     }
   };
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    let unsubProfile: (() => void) | null = null;
+
+    const cleanupProfileSub = () => {
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
+    };
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      cleanupProfileSub();
       setUser(firebaseUser);
-      if (firebaseUser) {
-        // 1. Try to load from localStorage first for instant transition
-        let cachedProfile: UserProfile | null = null;
-        if (typeof window !== "undefined") {
-          try {
-            const cached = localStorage.getItem("ledgerflow_profile");
-            if (cached) {
-              const parsed = JSON.parse(cached) as UserProfile;
-              if (parsed.uid === firebaseUser.uid) {
-                cachedProfile = parsed;
-                setProfile(parsed);
-              }
-            }
-          } catch (e) {
-            console.error("Error reading cached profile:", e);
-          }
-        }
 
-        // Set loading to false early if we already have the cached profile!
-        if (cachedProfile) {
-          setLoading(false);
-        }
+      if (!firebaseUser) {
+        saveProfile(null);
+        setProfileError(null);
+        setLoading(false);
+        return;
+      }
 
-        // 2. Fetch fresh user profile from firestore (falls back to cache if offline)
+      setProfileError(null);
+
+      // 1. Validate cached profile for fast transition (never grants access without matching uid & valid role)
+      let hasValidCache = false;
+      if (typeof window !== "undefined") {
         try {
-          const userProfile = await fetchUserProfile(firebaseUser.uid);
-          if (userProfile) {
-            saveProfile(userProfile);
-          } else {
-            // Document doesn't exist. If we don't have a cached profile, bootstrap it.
-            if (!cachedProfile) {
-              const usersRef = collection(db, "users");
-              const q = query(usersRef, limit(1));
+          const cached = localStorage.getItem(PROFILE_STORAGE_KEY);
+          if (cached) {
+            const parsed: unknown = JSON.parse(cached);
+            if (isValidProfileObject(parsed, firebaseUser.uid)) {
+              setProfile(parsed);
+              hasValidCache = true;
+              setLoading(false);
+            } else {
+              localStorage.removeItem(PROFILE_STORAGE_KEY);
+            }
+          }
+        } catch (e) {
+          console.warn("Error reading cached profile:", e);
+        }
+      }
+
+      // 2. Live Firestore subscription keeps role & approval strictly synchronized.
+      //    If an admin demotes, revokes, or deletes a profile, access updates immediately.
+      const userDocRef = doc(db, "users", firebaseUser.uid);
+      let bootstrapped = false;
+
+      unsubProfile = onSnapshot(
+        userDocRef,
+        async (snapshot) => {
+          if (snapshot.exists()) {
+            const raw = { uid: snapshot.id, ...snapshot.data() };
+            if (isValidProfileObject(raw, firebaseUser.uid)) {
+              saveProfile(raw);
+              setProfileError(null);
+            } else {
+              console.warn("Invalid user profile schema received.");
+              saveProfile(null);
+              setProfileError(new Error("Invalid user profile configuration."));
+            }
+            setLoading(false);
+            return;
+          }
+
+          // Document does not exist in Firestore
+          if (!bootstrapped) {
+            bootstrapped = true;
+            try {
+              const q = query(collection(db, "users"), limit(1));
               const querySnapshot = await getDocs(q);
               const isFirstUser = querySnapshot.empty;
 
@@ -145,70 +187,141 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                 uid: firebaseUser.uid,
                 email: firebaseUser.email || "",
                 role: isFirstUser ? "admin" : "moderator",
-                approved: isFirstUser, // Auto-approve first user
+                approved: isFirstUser,
                 createdAt: new Date().toISOString(),
               };
 
-              await setDoc(doc(db, "users", firebaseUser.uid), newProfile);
+              await setDoc(userDocRef, newProfile);
               saveProfile(newProfile);
+            } catch (err) {
+              // If rules deny reading `users` or creating admin, fall back safely
+              // to creating an unapproved moderator profile.
+              try {
+                const pendingProfile: UserProfile = {
+                  uid: firebaseUser.uid,
+                  email: firebaseUser.email || "",
+                  role: "moderator",
+                  approved: false,
+                  createdAt: new Date().toISOString(),
+                };
+                await setDoc(userDocRef, pendingProfile);
+                saveProfile(pendingProfile);
+              } catch (fallbackErr) {
+                console.warn("Failed to bootstrap user profile:", err, fallbackErr);
+                if (!hasValidCache) {
+                  saveProfile(null);
+                  setProfileError(fallbackErr);
+                }
+              }
             }
+          } else {
+            // Admin deleted the user's profile document while they were signed in
+            saveProfile(null);
           }
-        } catch (error) {
-          console.error("Error fetching user profile from database:", error);
-          // If offline or network error and we already have a cached profile, we do not clear it.
+
+          setLoading(false);
+        },
+        (error) => {
+          console.warn("Error subscribing to user profile:", error);
+          if (!hasValidCache) {
+            setProfileError(error);
+          }
+          setLoading(false);
         }
-      } else {
-        saveProfile(null);
-      }
-      setLoading(false);
+      );
     });
 
-    return () => unsubscribe();
+    return () => {
+      cleanupProfileSub();
+      unsubscribeAuth();
+    };
   }, []);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js")
-        .then((reg) => {
-          console.log("Service Worker registered:", reg.scope);
+    if (
+      process.env.NODE_ENV !== "production" ||
+      typeof window === "undefined" ||
+      !("serviceWorker" in navigator)
+    ) {
+      return;
+    }
 
-          // If there's already a waiting worker, skip waiting
-          if (reg.waiting) {
+    let cancelled = false;
+    let idleId: number | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let refreshing = false;
+    const hadController = Boolean(navigator.serviceWorker.controller);
+
+    const handleControllerChange = () => {
+      // Skip reloading on the very first service worker install
+      if (!hadController || refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    };
+
+    const registerServiceWorker = () => {
+      if (cancelled) return;
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/", updateViaCache: "none" })
+        .then((reg) => {
+          if (reg.waiting && navigator.serviceWorker.controller) {
             reg.waiting.postMessage({ type: "SKIP_WAITING" });
           }
 
-          // Monitor for future service worker updates
           reg.addEventListener("updatefound", () => {
             const newWorker = reg.installing;
-            if (newWorker) {
-              newWorker.addEventListener("statechange", () => {
-                if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
-                  console.log("New Service Worker version installed, activating...");
-                  newWorker.postMessage({ type: "SKIP_WAITING" });
-                }
-              });
-            }
+            if (!newWorker) return;
+            newWorker.addEventListener("statechange", () => {
+              if (
+                newWorker.state === "installed" &&
+                navigator.serviceWorker.controller
+              ) {
+                newWorker.postMessage({ type: "SKIP_WAITING" });
+              }
+            });
           });
         })
-        .catch((err) => console.error("Service Worker registration failed:", err));
+        .catch((err) =>
+          console.warn("Service Worker registration failed:", err)
+        );
+    };
 
-      // Reload page when the active service worker changes
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (!refreshing) {
-          refreshing = true;
-          window.location.reload();
-        }
+    navigator.serviceWorker.addEventListener(
+      "controllerchange",
+      handleControllerChange
+    );
+
+    // Defer registration until idle so cold launch Auth/Firestore requests go first
+    if ("requestIdleCallback" in window) {
+      idleId = window.requestIdleCallback(registerServiceWorker, {
+        timeout: 2500,
       });
+    } else {
+      timeoutId = setTimeout(registerServiceWorker, 1000);
     }
+
+    return () => {
+      cancelled = true;
+      if (idleId !== null && "cancelIdleCallback" in window) {
+        window.cancelIdleCallback(idleId);
+      }
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+      navigator.serviceWorker.removeEventListener(
+        "controllerchange",
+        handleControllerChange
+      );
+    };
   }, []);
 
   const logout = async () => {
     setLoading(true);
+    setProfileError(null);
     try {
       await firebaseSignOut(auth);
     } catch (e) {
-      console.error("Error signing out:", e);
+      console.warn("Error signing out:", e);
     }
     setUser(null);
     saveProfile(null);
@@ -216,7 +329,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, logout, refreshProfile }}>
+    <AuthContext.Provider
+      value={{ user, profile, loading, profileError, logout, refreshProfile }}
+    >
       {children}
     </AuthContext.Provider>
   );

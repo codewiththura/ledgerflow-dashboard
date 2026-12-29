@@ -55,6 +55,7 @@ export interface DiscountItem {
 export interface AccountOption {
   id: string;
   name: string;
+  status?: "active" | "closed";
 }
 
 export interface SalePayload {

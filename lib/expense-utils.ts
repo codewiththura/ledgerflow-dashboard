@@ -1,3 +1,5 @@
+import { canManageLedgerRecord } from "./permissions.ts";
+
 /**
  * Utility functions, validation, and permissions for Expense operations.
  */
@@ -72,6 +74,6 @@ export function validateExpenseInput(
 export function canManageExpense(
   userRole?: "admin" | "moderator" | string | null
 ): boolean {
-  return userRole === "admin" || userRole === "moderator";
+  return canManageLedgerRecord(userRole);
 }
 

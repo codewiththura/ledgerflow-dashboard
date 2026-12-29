@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 
 export default function SignupPage() {
   const [email, setEmail] = useState("");
@@ -38,12 +39,16 @@ export default function SignupPage() {
       await createUserWithEmailAndPassword(auth, email, password);
       setSuccess(true);
     } catch (err) {
-      console.error("Signup error:", err);
+      console.warn("Signup error:", err);
       const firebaseError = err as { code?: string; message?: string };
       if (firebaseError.code === "auth/email-already-in-use") {
         setError("Email is already in use.");
+      } else if (firebaseError.code === "auth/weak-password") {
+        setError("Password is too weak. Use at least 6 characters.");
+      } else if (firebaseError.code === "auth/invalid-email") {
+        setError("Please enter a valid email address.");
       } else {
-        setError(firebaseError.message || "An error occurred during signup.");
+        setError(getActionErrorMessage(err, "An error occurred during signup."));
       }
       setLoading(false);
     }

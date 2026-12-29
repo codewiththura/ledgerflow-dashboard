@@ -2,9 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_USER_ACCOUNT_NAME,
-  isDefaultUserAccount,
   filterAccountsForRole,
+  filterActiveAccounts,
   getDefaultAccountIdForRole,
+  isAccountClosed,
+  isDefaultUserAccount,
 } from "../lib/account-access.ts";
 
 const sampleAccounts = [
@@ -63,6 +65,26 @@ describe("Account Access Helpers", () => {
     assert.deepEqual(
       filterAccountsForRole(sampleAccounts, "moderator", "missing-id"),
       [{ id: "acc-3", name: "Moe's Account" }]
+    );
+  });
+
+  it("excludes closed accounts from active lists, role filters, and defaults", () => {
+    const mixed = [
+      { id: "acc-1", name: "Kpay", status: "closed" as const },
+      { id: "acc-2", name: "Aya", status: "active" as const },
+      { id: "acc-3", name: "Moe's Account" },
+    ];
+
+    assert.equal(isAccountClosed(mixed[0]), true);
+    assert.equal(isAccountClosed(mixed[1]), false);
+    assert.equal(isAccountClosed(mixed[2]), false);
+
+    assert.equal(filterActiveAccounts(mixed).length, 2);
+    assert.equal(filterAccountsForRole(mixed, "admin").length, 2);
+    assert.equal(getDefaultAccountIdForRole(mixed, "admin", "acc-1"), "acc-2");
+    assert.equal(
+      getDefaultAccountIdForRole(mixed, "moderator", "acc-1"),
+      "acc-3"
     );
   });
 });

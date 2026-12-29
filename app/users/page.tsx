@@ -13,6 +13,7 @@ import {
 import { db } from "@/lib/firebase";
 import { useAuth, type UserProfile } from "@/context/auth-context";
 import { useSettings } from "@/context/settings-context";
+import { canManageUsers } from "@/lib/permissions";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -40,9 +41,10 @@ export default function UsersAdminPage() {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (profile?.role !== "admin") return;
+    if (!canManageUsers(profile?.role)) return;
 
     const usersQuery = query(
       collection(db, "users"),
@@ -76,8 +78,9 @@ export default function UsersAdminPage() {
   };
 
   const handleToggleApproval = async (user: UserProfile) => {
-    if (user.uid === profile?.uid) return;
+    if (user.uid === profile?.uid || busyUserId) return;
     setActionError(null);
+    setBusyUserId(user.uid);
     try {
       await updateDoc(doc(db, "users", user.uid), {
         approved: !user.approved,
@@ -85,13 +88,16 @@ export default function UsersAdminPage() {
     } catch (err) {
       console.warn("Error toggling user approval:", err);
       setActionError(err);
+    } finally {
+      setBusyUserId(null);
     }
   };
 
   const handleToggleRole = async (user: UserProfile) => {
-    if (user.uid === profile?.uid) return;
+    if (user.uid === profile?.uid || busyUserId) return;
     const nextRole = user.role === "admin" ? "moderator" : "admin";
     setActionError(null);
+    setBusyUserId(user.uid);
     try {
       await updateDoc(doc(db, "users", user.uid), {
         role: nextRole,
@@ -99,6 +105,8 @@ export default function UsersAdminPage() {
     } catch (err) {
       console.warn("Error changing user role:", err);
       setActionError(err);
+    } finally {
+      setBusyUserId(null);
     }
   };
 
@@ -125,7 +133,7 @@ export default function UsersAdminPage() {
     }
   };
 
-  if (profile?.role !== "admin") {
+  if (!canManageUsers(profile?.role)) {
     return (
       <NavLayout>
         <div className="flex flex-col items-center justify-center py-24 text-center space-y-3 font-sans">
@@ -213,6 +221,7 @@ export default function UsersAdminPage() {
               ) : (
                 users.map((u) => {
                   const isSelf = u.uid === profile?.uid;
+                  const isBusy = busyUserId === u.uid;
                   return (
                     <TableRow key={u.uid}>
                       <TableCell className="px-3 py-2 text-[13px] font-medium">
@@ -256,14 +265,16 @@ export default function UsersAdminPage() {
                             onClick={() => void handleToggleApproval(u)}
                             variant="outline"
                             size="xs"
-                            disabled={isSelf}
+                            disabled={isSelf || isBusy}
                             className={
                               u.approved
                                 ? "text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
                                 : "text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
                             }
                           >
-                            {u.approved ? (
+                            {isBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : u.approved ? (
                               <>
                                 <X className="h-3 w-3" />
                                 Revoke
@@ -279,7 +290,7 @@ export default function UsersAdminPage() {
                             onClick={() => void handleToggleRole(u)}
                             variant="outline"
                             size="xs"
-                            disabled={isSelf}
+                            disabled={isSelf || isBusy}
                           >
                             {u.role === "admin" ? "Make Mod" : "Make Admin"}
                           </Button>
@@ -287,7 +298,7 @@ export default function UsersAdminPage() {
                             onClick={() => triggerDelete(u)}
                             variant="ghost"
                             size="icon-sm"
-                            disabled={isSelf}
+                            disabled={isSelf || isBusy}
                             className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                             title="Delete user profile"
                             aria-label="Delete user profile"

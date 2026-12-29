@@ -120,3 +120,64 @@ export function formatFirestoreError(
     isRetryable: true,
   };
 }
+
+/**
+ * Maps Firestore, Auth, or domain errors thrown by write/delete actions
+ * into concise, user-friendly messages without leaking internals.
+ */
+export function getActionErrorMessage(
+  error: unknown,
+  fallback: string = "Operation failed. Please try again.",
+  isOnline?: boolean
+): string {
+  const online =
+    isOnline !== undefined
+      ? isOnline
+      : typeof navigator !== "undefined"
+        ? navigator.onLine
+        : true;
+
+  if (!online) {
+    return "You're offline. Please check your internet connection and try again.";
+  }
+
+  const code = getErrorCode(error);
+  const rawMessage = getErrorMessage(error).trim();
+  const lowerMsg = rawMessage.toLowerCase();
+
+  if (
+    code === "deadline-exceeded" ||
+    lowerMsg.includes("timeout") ||
+    lowerMsg.includes("timed out")
+  ) {
+    return "The request timed out. Please check your connection and try again.";
+  }
+
+  if (
+    code === "unavailable" ||
+    code === "auth/network-request-failed" ||
+    lowerMsg.includes("network") ||
+    lowerMsg.includes("failed to fetch") ||
+    lowerMsg.includes("client is offline")
+  ) {
+    return "Unable to reach the server. Please try again shortly.";
+  }
+
+  if (code === "permission-denied") {
+    return "You don't have permission to perform this action.";
+  }
+
+  if (code === "unauthenticated") {
+    return "Your session has expired. Please sign in again.";
+  }
+
+  if (code === "resource-exhausted" || code === "auth/too-many-requests") {
+    return "Too many requests. Please wait a moment and try again.";
+  }
+
+  if (rawMessage) {
+    return rawMessage;
+  }
+
+  return fallback;
+}

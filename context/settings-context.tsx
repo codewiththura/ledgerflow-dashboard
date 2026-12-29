@@ -11,6 +11,7 @@ import React, {
 import { doc, onSnapshot, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
+import { canManageAppSettings } from "@/lib/permissions";
 import {
   DEFAULT_DATE_FORMAT,
   formatDisplayDate,
@@ -194,7 +195,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
   const setDefaultAccount = useCallback(
     async (accountId: string, accountName: string) => {
-      if (profile?.role !== "admin") {
+      if (!canManageAppSettings(profile?.role) || !profile) {
         throw new Error("Only administrators can change the default account.");
       }
 

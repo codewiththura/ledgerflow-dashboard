@@ -45,6 +45,12 @@ import {
   initializeDefaultAccounts,
 } from "@/lib/accounts-db";
 import { filterAccountsForRole } from "@/lib/account-access";
+import {
+  canChangeVisibility,
+  canModifyScopedRecord,
+  isAdminRole,
+  requiresSharedScope,
+} from "@/lib/permissions";
 import { Eye, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { ManageDiscountsDialog } from "@/components/sales/manage-discounts-dialog";
 import { ManageServicesDialog } from "@/components/sales/manage-services-dialog";
@@ -87,7 +93,8 @@ function getServicePaymentStatus(sale: Sale) {
 export default function SalesPage() {
   const { profile } = useAuth();
   const { defaultAccountId, formatDate } = useSettings();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = isAdminRole(profile?.role);
+  const canToggleVisibility = canChangeVisibility(profile?.role);
 
   const [productsCatalog, setProductsCatalog] = useState<ProductCatalogItem[]>(
     []
@@ -161,16 +168,19 @@ export default function SalesPage() {
 
   useEffect(() => {
     if (!profile) return;
-    if (isAdmin) {
-      initializeDefaultAccounts(profile.uid);
-    }
+    let initialized = false;
     const q = query(collection(db, "accounts"), orderBy("name", "asc"));
     return onSnapshot(
       q,
       (snapshot) => {
+        if (isAdmin && snapshot.empty && !initialized) {
+          initialized = true;
+          void initializeDefaultAccounts(profile.uid);
+        }
         const list: AccountOption[] = [];
         snapshot.forEach((d) => {
-          list.push({ id: d.id, name: d.data().name });
+          const data = d.data();
+          list.push({ id: d.id, name: data.name, status: data.status });
         });
         setAccounts(list);
       },
@@ -216,7 +226,7 @@ export default function SalesPage() {
 
   const createSalesQuery = React.useCallback(() => {
     const constraints: QueryConstraint[] = [];
-    if (profile && !isAdmin) {
+    if (requiresSharedScope(profile?.role)) {
       constraints.push(where("shared", "==", true));
     }
     if (filterStartDate) {
@@ -227,7 +237,7 @@ export default function SalesPage() {
     }
     constraints.push(orderBy("date", "desc"));
     return query(collection(db, "sales"), ...constraints);
-  }, [profile, isAdmin, filterStartDate, filterEndDate]);
+  }, [profile, filterStartDate, filterEndDate]);
 
   const {
     items: sales,
@@ -280,6 +290,10 @@ export default function SalesPage() {
   }, [refresh, search]);
 
   const handleOpenEdit = (sale: Sale) => {
+    if (!canModifyScopedRecord(profile?.role, sale.shared)) {
+      setActionError(new Error("You don't have permission to edit this record."));
+      return;
+    }
     setEditingSale(sale);
     setEditDialogOpen(true);
   };
@@ -290,7 +304,7 @@ export default function SalesPage() {
   };
 
   const handleToggleVisibility = async (sale: Sale) => {
-    if (!isAdmin) return;
+    if (!canToggleVisibility) return;
     setActionError(null);
     try {
       await updateDoc(doc(db, "sales", sale.id), { shared: !sale.shared });
@@ -313,6 +327,9 @@ export default function SalesPage() {
     try {
       const saleToDelete = activeItems.find((s) => s.id === saleIdToDelete);
       if (saleToDelete) {
+        if (!canModifyScopedRecord(profile?.role, saleToDelete.shared)) {
+          throw new Error("You don't have permission to delete this record.");
+        }
         const saleWithAccount: Sale = { ...saleToDelete };
         if (!saleWithAccount.accountId) {
           const matchedAcc = accounts.find(

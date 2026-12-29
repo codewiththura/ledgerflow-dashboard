@@ -70,6 +70,13 @@ import {
   filterAccountsForRole,
   getDefaultAccountIdForRole,
 } from "@/lib/account-access";
+import {
+  canChangeVisibility,
+  canModifyScopedRecord,
+  enforceSharedVisibility,
+  isAdminRole,
+  requiresSharedScope,
+} from "@/lib/permissions";
 import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 
 interface IncomeFormDialogProps {
@@ -98,7 +105,7 @@ function IncomeFormDialog({
   onSaved,
 }: IncomeFormDialogProps) {
   const isEdit = mode === "edit";
-  const isAdmin = userRole === "admin";
+  const canToggleVisibility = canChangeVisibility(userRole);
 
   const [title, setTitle] = useState(isEdit ? income?.title || "" : "");
   const [amount, setAmount] = useState(
@@ -148,7 +155,10 @@ function IncomeFormDialog({
     setSubmitting(true);
     try {
       if (isEdit && income) {
-        const isShared = isAdmin ? visibility === "Shared" : true;
+        const isShared = enforceSharedVisibility(
+          userRole,
+          visibility === "Shared"
+        );
         await updateIncomeTransaction(
           income.id,
           {
@@ -165,7 +175,10 @@ function IncomeFormDialog({
           income
         );
       } else {
-        const isShared = isAdmin ? visibility === "Shared" : true;
+        const isShared = enforceSharedVisibility(
+          userRole,
+          visibility === "Shared"
+        );
         await createIncomeTransaction(
           {
             title: title.trim(),
@@ -326,7 +339,7 @@ function IncomeFormDialog({
             />
           </div>
 
-          {isAdmin && (
+          {canToggleVisibility && (
             <div className="space-y-1.5">
               <RequiredLabel htmlFor="inc-visibility" required>
                 Visibility
@@ -404,7 +417,8 @@ function getIncomeTypeBadge(type?: Income["incomeType"]) {
 export default function IncomePage() {
   const { profile } = useAuth();
   const { defaultAccountId, formatDate } = useSettings();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = isAdminRole(profile?.role);
+  const canToggleVisibility = canChangeVisibility(profile?.role);
   const isAuthorized = canManageIncome(profile?.role);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -421,6 +435,7 @@ export default function IncomePage() {
   );
 
   React.useEffect(() => {
+    if (!profile) return;
     const q = query(collection(db, "accounts"), orderBy("name", "asc"));
     return onSnapshot(
       q,
@@ -436,7 +451,7 @@ export default function IncomePage() {
         setActionError(err);
       }
     );
-  }, []);
+  }, [profile]);
 
   const visibleAccounts = React.useMemo(
     () => filterAccountsForRole(accounts, profile?.role, defaultAccountId),
@@ -453,7 +468,7 @@ export default function IncomePage() {
 
   const createIncomesQuery = React.useCallback(() => {
     const constraints: QueryConstraint[] = [];
-    if (profile && !isAdmin) {
+    if (requiresSharedScope(profile?.role)) {
       constraints.push(where("shared", "==", true));
     }
     if (filterStartDate) {
@@ -464,7 +479,7 @@ export default function IncomePage() {
     }
     constraints.push(orderBy("date", "desc"));
     return query(collection(db, "incomes"), ...constraints);
-  }, [profile, isAdmin, filterStartDate, filterEndDate]);
+  }, [profile, filterStartDate, filterEndDate]);
 
   const {
     items: incomes,
@@ -520,12 +535,16 @@ export default function IncomePage() {
   }, [refresh, search]);
 
   const handleOpenEdit = (income: Income) => {
+    if (!canModifyScopedRecord(profile?.role, income.shared)) {
+      setActionError(new Error("You don't have permission to edit this record."));
+      return;
+    }
     setEditingIncome(income);
     setEditDialogOpen(true);
   };
 
   const handleToggleVisibility = async (income: Income) => {
-    if (!isAdmin) return;
+    if (!canToggleVisibility) return;
     setActionError(null);
     try {
       await updateDoc(doc(db, "incomes", income.id), {
@@ -545,6 +564,11 @@ export default function IncomePage() {
 
   const handleConfirmDelete = async () => {
     if (!incomeToDelete) return;
+    if (!canModifyScopedRecord(profile?.role, incomeToDelete.shared)) {
+      setActionError(new Error("You don't have permission to delete this record."));
+      setDeleteConfirmOpen(false);
+      return;
+    }
     setDeleting(true);
     setActionError(null);
     try {

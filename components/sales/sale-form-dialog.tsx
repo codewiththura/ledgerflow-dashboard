@@ -26,6 +26,11 @@ import {
   updateSaleTransaction,
   type Installment,
 } from "@/lib/accounts-db";
+import { getActionErrorMessage } from "@/lib/firestore-error";
+import {
+  canChangeVisibility,
+  enforceSharedVisibility,
+} from "@/lib/permissions";
 import {
   CUSTOMER_CHANNELS,
   SERVICE_TYPES,
@@ -521,9 +526,10 @@ export function SaleFormDialog({
         payload.accountId = saleType === "service" ? "" : activeAccountId;
         payload.transactionMethod =
           saleType === "service" ? "" : selectedAccount?.name || "";
-        if (userRole === "admin") {
-          payload.shared = visibility === "Shared";
-        }
+        payload.shared = enforceSharedVisibility(
+          userRole,
+          visibility === "Shared"
+        );
 
         const oldSaleWithAccount: Sale = { ...sale };
         if (!oldSaleWithAccount.accountId) {
@@ -536,7 +542,10 @@ export function SaleFormDialog({
         }
         await updateSaleTransaction(sale.id, payload, oldSaleWithAccount);
       } else {
-        payload.shared = userRole === "admin" ? visibility === "Shared" : true;
+        payload.shared = enforceSharedVisibility(
+          userRole,
+          visibility === "Shared"
+        );
         payload.createdBy = userId;
         payload.createdAt = new Date().toISOString();
         await createSaleTransaction(payload, activeAccountId);
@@ -545,11 +554,14 @@ export function SaleFormDialog({
       onOpenChange(false);
       await onSaved();
     } catch (err) {
-      console.error("Error saving sale transaction:", err);
+      console.warn("Error saving sale transaction:", err);
       setFormError(
-        isEdit
-          ? "Failed to update sale transaction."
-          : "Failed to save sale transaction."
+        getActionErrorMessage(
+          err,
+          isEdit
+            ? "Failed to update sale transaction."
+            : "Failed to save sale transaction."
+        )
       );
     } finally {
       setSubmitting(false);
@@ -717,7 +729,7 @@ export function SaleFormDialog({
               </div>
             )}
 
-            {userRole === "admin" && (
+            {canChangeVisibility(userRole) && (
               <div className="space-y-1.5">
                 <RequiredLabel htmlFor="sale-visibility" required>
                   Visibility

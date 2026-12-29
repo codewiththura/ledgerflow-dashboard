@@ -15,7 +15,8 @@ import {
 } from "@/components/ui/dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { RequiredLabel } from "@/components/required-label";
-import { Plus, Tag, Trash2 } from "lucide-react";
+import { getActionErrorMessage } from "@/lib/firestore-error";
+import { Loader2, Plus, Tag, Trash2 } from "lucide-react";
 import type { DiscountItem } from "./types";
 
 interface ManageDiscountsDialogProps {
@@ -32,6 +33,7 @@ export function ManageDiscountsDialog({
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,18 +59,23 @@ export function ManageDiscountsDialog({
       setName("");
       setValue("");
     } catch (err) {
-      console.error("Error creating discount:", err);
-      setError("Failed to save discount.");
+      console.warn("Error creating discount:", err);
+      setError(getActionErrorMessage(err, "Failed to save discount."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    setError(null);
+    setDeletingId(id);
     try {
       await deleteDoc(doc(db, "discounts", id));
     } catch (err) {
-      console.error("Error deleting discount:", err);
+      console.warn("Error deleting discount:", err);
+      setError(getActionErrorMessage(err, "Failed to delete discount."));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -159,13 +166,18 @@ export function ManageDiscountsDialog({
                       </span>
                       <Button
                         type="button"
-                        onClick={() => handleDelete(d.id)}
+                        onClick={() => void handleDelete(d.id)}
                         size="icon-sm"
                         variant="ghost"
+                        disabled={deletingId !== null}
                         className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                         aria-label={`Delete ${d.name}`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        {deletingId === d.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
                       </Button>
                     </div>
                   </div>

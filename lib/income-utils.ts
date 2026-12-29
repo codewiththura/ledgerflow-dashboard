@@ -1,3 +1,5 @@
+import { canManageLedgerRecord } from "./permissions.ts";
+
 /**
  * Utility functions, validation, and permissions for Custom Income operations.
  */
@@ -87,6 +89,6 @@ export function validateIncomeInput(
 export function canManageIncome(
   userRole?: "admin" | "moderator" | string | null
 ): boolean {
-  return userRole === "admin" || userRole === "moderator";
+  return canManageLedgerRecord(userRole);
 }
 

@@ -13,6 +13,7 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
+import { canDeleteProduct } from "@/lib/permissions";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,6 +50,7 @@ import { SearchInput } from "@/components/search-input";
 import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
 import { useFirestoreSearch } from "@/hooks/use-firestore-search";
 import { matchesProductSearch } from "@/lib/search-utils";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 import { Loader2, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 
 interface Product {
@@ -134,9 +136,12 @@ function ProductFormDialog({
       onOpenChange(false);
       await onSaved();
     } catch (err) {
-      console.error("Error saving product:", err);
+      console.warn("Error saving product:", err);
       setFormError(
-        isEdit ? "Failed to update product." : "Failed to save product."
+        getActionErrorMessage(
+          err,
+          isEdit ? "Failed to update product." : "Failed to save product."
+        )
       );
     } finally {
       setSubmitting(false);
@@ -266,6 +271,7 @@ function ManageCategoriesDialog({
   const [newCategoryName, setNewCategoryName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -284,18 +290,23 @@ function ManageCategoriesDialog({
       });
       setNewCategoryName("");
     } catch (err) {
-      console.error("Error creating category:", err);
-      setError("Failed to save category.");
+      console.warn("Error creating category:", err);
+      setError(getActionErrorMessage(err, "Failed to save category."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    setError(null);
+    setDeletingId(id);
     try {
       await deleteDoc(doc(db, "categories", id));
     } catch (err) {
-      console.error("Error deleting category:", err);
+      console.warn("Error deleting category:", err);
+      setError(getActionErrorMessage(err, "Failed to delete category."));
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -363,13 +374,18 @@ function ManageCategoriesDialog({
                     </span>
                     <Button
                       type="button"
-                      onClick={() => handleDelete(cat.id)}
+                      onClick={() => void handleDelete(cat.id)}
                       size="icon-sm"
                       variant="ghost"
+                      disabled={deletingId !== null}
                       className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 shrink-0"
                       aria-label={`Delete ${cat.name}`}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      {deletingId === cat.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
                     </Button>
                   </div>
                 ))}
@@ -395,7 +411,7 @@ function ManageCategoriesDialog({
 
 export default function ProductsPage() {
   const { profile } = useAuth();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = canDeleteProduct(profile?.role);
 
   const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -472,12 +488,18 @@ export default function ProductsPage() {
   };
 
   const triggerDelete = (id: string) => {
+    if (!canDeleteProduct(profile?.role)) return;
     setProductIdToDelete(id);
     setDeleteConfirmOpen(true);
   };
 
   const handleConfirmDelete = async () => {
     if (!productIdToDelete) return;
+    if (!canDeleteProduct(profile?.role)) {
+      setActionError(new Error("Only administrators can delete products."));
+      setDeleteConfirmOpen(false);
+      return;
+    }
     setDeleting(true);
     setActionError(null);
     try {

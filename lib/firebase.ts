@@ -18,7 +18,7 @@ const auth = getAuth(app);
 
 // Explicitly set browser local persistence for Auth
 setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.error("Error setting Firebase Auth persistence:", err);
+  console.warn("Error setting Firebase Auth persistence:", err);
 });
 
 // Initialize Firestore (no persistent local cache to avoid resume token/listen issues in production)

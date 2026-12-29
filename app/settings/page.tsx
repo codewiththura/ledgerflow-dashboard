@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
 import { useSettings, type ThemeMode } from "@/context/settings-context";
+import { canManageAppSettings } from "@/lib/permissions";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -23,6 +24,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DataErrorState } from "@/components/data-error-state";
+import { getActionErrorMessage } from "@/lib/firestore-error";
+import { isAccountClosed } from "@/lib/account-access";
 import {
   DATE_FORMAT_OPTIONS,
   type DateFormatOption,
@@ -46,7 +49,7 @@ const THEME_OPTIONS: Array<{
 
 export default function SettingsPage() {
   const { profile } = useAuth();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = canManageAppSettings(profile?.role);
   const {
     theme,
     setTheme,
@@ -63,9 +66,19 @@ export default function SettingsPage() {
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(isAdmin);
   const [loadError, setLoadError] = useState<unknown>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -76,9 +89,12 @@ export default function SettingsPage() {
       (snapshot) => {
         const list: AccountOption[] = [];
         snapshot.forEach((d) => {
-          list.push({ id: d.id, name: String(d.data().name || "") });
+          const data = d.data();
+          if (isAccountClosed({ status: data.status })) return;
+          list.push({ id: d.id, name: String(data.name || "") });
         });
         setAccounts(list);
+        setLoadError(null);
         setLoadingAccounts(false);
       },
       (err) => {
@@ -87,7 +103,13 @@ export default function SettingsPage() {
         setLoadingAccounts(false);
       }
     );
-  }, [isAdmin]);
+  }, [isAdmin, retryKey]);
+
+  const handleRetryAccounts = () => {
+    setLoadError(null);
+    setLoadingAccounts(true);
+    setRetryKey((k) => k + 1);
+  };
 
   const activeSelection = selectedAccountId || defaultAccountId || "";
   const isDirty =
@@ -106,13 +128,14 @@ export default function SettingsPage() {
       await setDefaultAccount(matched.id, matched.name);
       setSelectedAccountId("");
       setSaveMessage(`Default account set to ${matched.name}.`);
-      setTimeout(() => setSaveMessage(null), 3500);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(() => setSaveMessage(null), 3500);
     } catch (err) {
       console.warn("Failed to save default account:", err);
       setSaveError(
-        err instanceof Error
-          ? err.message
-          : "Failed to save default account."
+        getActionErrorMessage(err, "Failed to save default account.")
       );
     }
   };
@@ -225,6 +248,8 @@ export default function SettingsPage() {
                   error={loadError}
                   context="accounts"
                   variant="banner"
+                  onRetry={handleRetryAccounts}
+                  retrying={loadingAccounts}
                   onDismiss={() => setLoadError(null)}
                 />
               )}

@@ -44,6 +44,7 @@ export function useFirestorePagination<T>(
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(pageSizeDefault);
   const [totalCount, setTotalCount] = useState(0);
+  const [hasMoreFromFetch, setHasMoreFromFetch] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
 
   // Stack of document snapshots representing the start boundary of each page.
@@ -139,6 +140,7 @@ export function useFirestorePagination<T>(
           (d) => ({ id: d.id, ...d.data() }) as unknown as T
         );
         setItems(results);
+        setHasMoreFromFetch(hasMorePage);
         setError(null);
 
         // If there is a next page, save the last document's snapshot as the cursor for the next page
@@ -175,11 +177,13 @@ export function useFirestorePagination<T>(
     void fetchPage(page, pageSize, cursor);
   }, [page, pageSize, reloadTick, fetchPage, enabled]);
 
+  const hasMore = hasMoreFromFetch || page * pageSize < totalCount;
+
   const nextPage = useCallback(() => {
-    if (page * pageSize < totalCount) {
+    if (hasMore) {
       setPage((p) => p + 1);
     }
-  }, [page, pageSize, totalCount]);
+  }, [hasMore]);
 
   const prevPage = useCallback(() => {
     if (page > 1) {
@@ -196,8 +200,6 @@ export function useFirestorePagination<T>(
     // Run count and page fetch concurrently so a slow count never delays page retry.
     await Promise.allSettled([fetchCount(), fetchPage(page, pageSize, cursor)]);
   }, [enabled, page, pageSize, fetchCount, fetchPage]);
-
-  const hasMore = page * pageSize < totalCount;
 
   return {
     items,

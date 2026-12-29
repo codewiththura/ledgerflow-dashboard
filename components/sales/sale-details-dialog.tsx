@@ -4,6 +4,8 @@ import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 import {
   Dialog,
   DialogContent,
@@ -60,16 +62,19 @@ export function SaleDetailsDialog({
     new Date().toISOString().split("T")[0]
   );
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       setPayingInstallmentId(null);
+      setPaymentError(null);
     }
     onOpenChange(next);
   };
 
   const handleMarkPaid = async (instId: string) => {
     if (!sale || !payingAccountId) return;
+    setPaymentError(null);
     setSavingPayment(true);
     try {
       const selectedAcc = lookupAccounts.find((a) => a.id === payingAccountId);
@@ -108,7 +113,10 @@ export function SaleDetailsDialog({
       setPayingInstallmentId(null);
       await onRefresh();
     } catch (err) {
-      console.error("Error marking installment as paid:", err);
+      console.warn("Error marking installment as paid:", err);
+      setPaymentError(
+        getActionErrorMessage(err, "Failed to mark installment as paid.")
+      );
     } finally {
       setSavingPayment(false);
     }
@@ -149,6 +157,13 @@ export function SaleDetailsDialog({
 
         {sale && (
           <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4 text-[13px]">
+            {paymentError && (
+              <Alert variant="destructive" className="py-2">
+                <AlertDescription className="text-xs">
+                  {paymentError}
+                </AlertDescription>
+              </Alert>
+            )}
             <dl className="grid grid-cols-[120px_1fr] gap-x-3 gap-y-2 pb-4 border-b border-border">
               <dt className="text-muted-foreground">Date</dt>
               <dd className="text-right tabular-nums">{formatDate(sale.date)}</dd>

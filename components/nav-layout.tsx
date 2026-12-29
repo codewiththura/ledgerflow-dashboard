@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
+import { canManageAccounts, canManageUsers } from "@/lib/permissions";
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -54,8 +55,10 @@ export const NavLayout = ({ children }: { children: React.ReactNode }) => {
   ];
 
   // Admin-only links
-  if (profile?.role === "admin") {
+  if (canManageAccounts(profile?.role)) {
     navigation.push({ name: "Accounts", href: "/accounts", icon: Wallet });
+  }
+  if (canManageUsers(profile?.role)) {
     navigation.push({ name: "Users", href: "/users", icon: Users });
   }
 

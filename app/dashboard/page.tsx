@@ -11,6 +11,7 @@ import {
 import { db } from "@/lib/firebase";
 import { Account, AccountAdjustment } from "@/lib/accounts-db";
 import { useAuth } from "@/context/auth-context";
+import { isAdminRole, requiresSharedScope } from "@/lib/permissions";
 import {
   buildRecentActivity,
   buildRevenueTrendData,
@@ -272,13 +273,14 @@ function computeMetrics(
 
 export default function DashboardPage() {
   const { profile } = useAuth();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = isAdminRole(profile?.role);
 
   const [sales, setSales] = useState<Sale[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [incomes, setIncomes] = useState<IncomeItem[]>([]);
   const [loadingSales, setLoadingSales] = useState(true);
   const [loadingExpenses, setLoadingExpenses] = useState(true);
+  const [loadingIncomes, setLoadingIncomes] = useState(true);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [retryKey, setRetryKey] = useState(0);
 
@@ -301,13 +303,15 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!profile) return;
 
-    const salesQuery = isAdmin
-      ? query(collection(db, "sales"), orderBy("date", "asc"))
-      : query(
+    const sharedOnly = requiresSharedScope(profile.role);
+
+    const salesQuery = sharedOnly
+      ? query(
           collection(db, "sales"),
           where("shared", "==", true),
           orderBy("date", "asc")
-        );
+        )
+      : query(collection(db, "sales"), orderBy("date", "asc"));
 
     const unsubSales = onSnapshot(
       salesQuery,
@@ -326,13 +330,13 @@ export default function DashboardPage() {
       }
     );
 
-    const incomesQuery = isAdmin
-      ? query(collection(db, "incomes"), orderBy("date", "asc"))
-      : query(
+    const incomesQuery = sharedOnly
+      ? query(
           collection(db, "incomes"),
           where("shared", "==", true),
           orderBy("date", "asc")
-        );
+        )
+      : query(collection(db, "incomes"), orderBy("date", "asc"));
 
     const unsubIncomes = onSnapshot(
       incomesQuery,
@@ -342,20 +346,22 @@ export default function DashboardPage() {
           items.push({ id: d.id, ...d.data() } as IncomeItem);
         });
         setIncomes(items);
+        setLoadingIncomes(false);
       },
       (err) => {
         console.warn("Incomes snapshot error:", err);
         setLoadError(err);
+        setLoadingIncomes(false);
       }
     );
 
-    const expensesQuery = isAdmin
-      ? query(collection(db, "expenses"), orderBy("date", "asc"))
-      : query(
+    const expensesQuery = sharedOnly
+      ? query(
           collection(db, "expenses"),
           where("shared", "==", true),
           orderBy("date", "asc")
-        );
+        )
+      : query(collection(db, "expenses"), orderBy("date", "asc"));
 
     const unsubExpenses = onSnapshot(
       expensesQuery,
@@ -426,6 +432,7 @@ export default function DashboardPage() {
     setLoadError(null);
     setLoadingSales(true);
     setLoadingExpenses(true);
+    setLoadingIncomes(true);
     if (isAdmin) {
       setLoadingAccounts(true);
       setLoadingAdjustments(true);
@@ -625,9 +632,20 @@ export default function DashboardPage() {
     [accounts]
   );
 
+  const closedAccountsSummary = useMemo(() => {
+    const closed = accounts.filter((acc) => acc.status === "closed");
+    const activeCount = accounts.length - closed.length;
+    const frozenBalance = closed.reduce(
+      (sum, acc) => sum + (acc.currentBalance || 0),
+      0
+    );
+    return { activeCount, closedCount: closed.length, frozenBalance };
+  }, [accounts]);
+
   const loading =
     loadingSales ||
     loadingExpenses ||
+    loadingIncomes ||
     (isAdmin && (loadingAccounts || loadingAdjustments));
 
   return (
@@ -827,8 +845,19 @@ export default function DashboardPage() {
                       Ks {totalAvailableBalance.toLocaleString()}
                     </div>
                     <p className="text-xs text-muted-foreground font-sans">
-                      Across {accounts.length}{" "}
-                      {accounts.length === 1 ? "account" : "accounts"} (live)
+                      {closedAccountsSummary.closedCount > 0 ? (
+                        <>
+                          {closedAccountsSummary.activeCount} active ·{" "}
+                          {closedAccountsSummary.closedCount} closed
+                          {closedAccountsSummary.frozenBalance > 0 &&
+                            ` (Ks ${closedAccountsSummary.frozenBalance.toLocaleString()} frozen)`}
+                        </>
+                      ) : (
+                        <>
+                          Across {accounts.length}{" "}
+                          {accounts.length === 1 ? "account" : "accounts"} (live)
+                        </>
+                      )}
                     </p>
                   </CardContent>
                 </Card>

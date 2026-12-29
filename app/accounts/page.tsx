@@ -6,6 +6,7 @@ import { collection, onSnapshot, query, orderBy } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/context/auth-context";
 import { useSettings } from "@/context/settings-context";
+import { canManageAccounts } from "@/lib/permissions";
 import { NavLayout } from "@/components/nav-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,14 +40,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { RequiredLabel } from "@/components/required-label";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DataErrorState } from "@/components/data-error-state";
+import { CloseAccountDialog } from "@/components/accounts/close-account-dialog";
+import { filterActiveAccounts, isAccountClosed } from "@/lib/account-access";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowDownLeft,
   ArrowRightLeft,
   ArrowUpRight,
   Loader2,
   Pencil,
   Plus,
-  RefreshCw,
   ShieldAlert,
   Trash2,
   TrendingUp,
@@ -57,7 +62,7 @@ import {
   createAccount,
   adjustAccountBalance,
   initializeDefaultAccounts,
-  recalculateAccountBalances,
+  reopenAccount,
   updateAdjustmentTransaction,
   deleteAdjustmentTransaction,
   updateAccountDetails,
@@ -91,7 +96,7 @@ interface SaleRecord {
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message ? err.message : fallback;
+  return getActionErrorMessage(err, fallback);
 }
 
 function getAdjustmentBadge(type: string) {
@@ -123,13 +128,13 @@ export default function AccountsPage() {
   const { profile } = useAuth();
   const { defaultAccountId, formatDate, formatDateTime } = useSettings();
   const router = useRouter();
-  const isAdmin = profile?.role === "admin";
+  const isAdmin = canManageAccounts(profile?.role);
 
   useEffect(() => {
-    if (profile && profile.role !== "admin") {
+    if (profile && !isAdmin) {
       router.replace("/dashboard");
     }
-  }, [profile, router]);
+  }, [profile, isAdmin, router]);
 
   // Real-time states
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -139,6 +144,9 @@ export default function AccountsPage() {
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [loadingAdjustments, setLoadingAdjustments] = useState(true);
+  const [loadingExpenses, setLoadingExpenses] = useState(true);
+  const [loadingIncomes, setLoadingIncomes] = useState(true);
+  const [loadingSales, setLoadingSales] = useState(true);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [retryKey, setRetryKey] = useState(0);
@@ -183,11 +191,6 @@ export default function AccountsPage() {
   const [editAccountError, setEditAccountError] = useState<string | null>(null);
   const [updatingAccount, setUpdatingAccount] = useState(false);
 
-  // Syncing states
-  const [syncing, setSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [syncSuccess, setSyncSuccess] = useState(false);
-
   // Edit Adjustment dialog fields
   const [editAdjOpen, setEditAdjOpen] = useState(false);
   const [editingAdj, setEditingAdj] = useState<AccountAdjustment | null>(null);
@@ -203,14 +206,25 @@ export default function AccountsPage() {
   const [adjIdToDelete, setAdjIdToDelete] = useState<string | null>(null);
   const [deletingAdj, setDeletingAdj] = useState(false);
 
+  // Close / Reopen Account dialog fields
+  const [closeAccountOpen, setCloseAccountOpen] = useState(false);
+  const [accountToClose, setAccountToClose] = useState<Account | null>(null);
+  const [reopenConfirmOpen, setReopenConfirmOpen] = useState(false);
+  const [accountToReopen, setAccountToReopen] = useState<Account | null>(null);
+  const [reopeningAccount, setReopeningAccount] = useState(false);
+
   useEffect(() => {
     if (!profile || !isAdmin) return;
 
-    initializeDefaultAccounts(profile.uid);
+    let initialized = false;
 
     const unsubAccounts = onSnapshot(
       query(collection(db, "accounts"), orderBy("name", "asc")),
       (snapshot) => {
+        if (snapshot.empty && !initialized) {
+          initialized = true;
+          void initializeDefaultAccounts(profile.uid);
+        }
         const list: Account[] = [];
         snapshot.forEach((d) => {
           list.push({ id: d.id, ...d.data() } as Account);
@@ -250,10 +264,12 @@ export default function AccountsPage() {
           list.push({ id: d.id, ...d.data() } as ExpenseRecord);
         });
         setExpenses(list);
+        setLoadingExpenses(false);
       },
       (err) => {
         console.warn("Expenses snapshot error:", err);
         setLoadError(err);
+        setLoadingExpenses(false);
       }
     );
 
@@ -265,10 +281,12 @@ export default function AccountsPage() {
           list.push({ id: d.id, ...d.data() } as IncomeRecord);
         });
         setIncomes(list);
+        setLoadingIncomes(false);
       },
       (err) => {
         console.warn("Incomes snapshot error:", err);
         setLoadError(err);
+        setLoadingIncomes(false);
       }
     );
 
@@ -280,10 +298,12 @@ export default function AccountsPage() {
           list.push({ id: d.id, ...d.data() } as SaleRecord);
         });
         setSales(list);
+        setLoadingSales(false);
       },
       (err) => {
         console.warn("Sales snapshot error:", err);
         setLoadError(err);
+        setLoadingSales(false);
       }
     );
 
@@ -296,17 +316,29 @@ export default function AccountsPage() {
     };
   }, [profile, isAdmin, retryKey]);
 
+  const activeAccounts = useMemo(
+    () => filterActiveAccounts(accounts),
+    [accounts]
+  );
+
+  const closedAccounts = useMemo(
+    () => accounts.filter((a) => isAccountClosed(a)),
+    [accounts]
+  );
+
   const resolvedDefaultAccountId =
-    defaultAccountId && accounts.some((a) => a.id === defaultAccountId)
+    defaultAccountId && activeAccounts.some((a) => a.id === defaultAccountId)
       ? defaultAccountId
-      : accounts[0]?.id || "";
+      : activeAccounts[0]?.id || "";
   const activeAdjustAccountId = selectedAccountId || resolvedDefaultAccountId;
   const activeTransferSourceId =
     transferSourceAccountId || resolvedDefaultAccountId;
   const activeTransferTargetId =
-    transferTargetAccountId && transferTargetAccountId !== activeTransferSourceId
+    transferTargetAccountId &&
+    transferTargetAccountId !== activeTransferSourceId &&
+    activeAccounts.some((a) => a.id === transferTargetAccountId)
       ? transferTargetAccountId
-      : accounts.find((a) => a.id !== activeTransferSourceId)?.id || "";
+      : activeAccounts.find((a) => a.id !== activeTransferSourceId)?.id || "";
 
   const transferFeeAmount = useMemo(() => {
     const base = parseFloat(transferAmount) || 0;
@@ -372,10 +404,16 @@ export default function AccountsPage() {
     return "This balance adjustment will be permanently deleted and its effect reverted from the account balance.";
   }, [adjIdToDelete, adjustments]);
 
+  const loadingFlows =
+    loadingAdjustments || loadingExpenses || loadingIncomes || loadingSales;
+
   const handleRetryLoad = () => {
     setLoadError(null);
     setLoadingAccounts(true);
     setLoadingAdjustments(true);
+    setLoadingExpenses(true);
+    setLoadingIncomes(true);
+    setLoadingSales(true);
     setRetryKey((k) => k + 1);
   };
 
@@ -570,6 +608,7 @@ export default function AccountsPage() {
   };
 
   const handleOpenEditAdjustment = (adj: AccountAdjustment) => {
+    if (adj.type === "initial_balance") return;
     setEditingAdj(adj);
     setEditAdjAccountId(adj.accountId);
     setEditAdjType(adj.type);
@@ -647,19 +686,30 @@ export default function AccountsPage() {
     }
   };
 
-  const handleSyncBalances = async () => {
-    setSyncError(null);
-    setSyncSuccess(false);
-    setSyncing(true);
+  const handleOpenCloseAccount = (acc: Account) => {
+    setAccountToClose(acc);
+    setCloseAccountOpen(true);
+  };
+
+  const triggerReopenAccount = (acc: Account) => {
+    setAccountToReopen(acc);
+    setReopenConfirmOpen(true);
+  };
+
+  const handleConfirmReopenAccount = async () => {
+    if (!accountToReopen) return;
+    setReopeningAccount(true);
+    setActionError(null);
     try {
-      await recalculateAccountBalances();
-      setSyncSuccess(true);
-      setTimeout(() => setSyncSuccess(false), 4000);
+      await reopenAccount(accountToReopen.id);
+      setReopenConfirmOpen(false);
+      setAccountToReopen(null);
     } catch (err) {
-      console.warn("Sync balances error:", err);
-      setSyncError(getErrorMessage(err, "Failed to recalculate balances."));
+      console.warn("Error reopening account:", err);
+      setActionError(err);
+      setReopenConfirmOpen(false);
     } finally {
-      setSyncing(false);
+      setReopeningAccount(false);
     }
   };
 
@@ -683,23 +733,13 @@ export default function AccountsPage() {
         {/* Compact Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-muted-foreground tabular-nums">
-            {accounts.length} {accounts.length === 1 ? "account" : "accounts"}
+            {activeAccounts.length} active
+            {closedAccounts.length > 0
+              ? ` · ${closedAccounts.length} closed`
+              : ""}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void handleSyncBalances()}
-              disabled={syncing}
-              className="hidden md:inline-flex"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
-              />
-              {syncing ? "Syncing..." : "Sync Balances"}
-            </Button>
-
             <Dialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen}>
               <DialogTrigger asChild>
                 <Button variant="outline" size="sm">
@@ -741,7 +781,7 @@ export default function AccountsPage() {
                         <SelectValue placeholder="Select account" />
                       </SelectTrigger>
                       <SelectContent>
-                        {accounts.map((acc) => (
+                        {activeAccounts.map((acc) => (
                           <SelectItem key={acc.id} value={acc.id}>
                             {acc.name}
                           </SelectItem>
@@ -875,7 +915,7 @@ export default function AccountsPage() {
                         <SelectValue placeholder="Select source account" />
                       </SelectTrigger>
                       <SelectContent>
-                        {accounts.map((acc) => (
+                        {activeAccounts.map((acc) => (
                           <SelectItem key={acc.id} value={acc.id}>
                             {acc.name}
                           </SelectItem>
@@ -896,7 +936,7 @@ export default function AccountsPage() {
                         <SelectValue placeholder="Select target account" />
                       </SelectTrigger>
                       <SelectContent>
-                        {accounts
+                        {activeAccounts
                           .filter((acc) => acc.id !== activeTransferSourceId)
                           .map((acc) => (
                             <SelectItem key={acc.id} value={acc.id}>
@@ -1117,28 +1157,13 @@ export default function AccountsPage() {
         </div>
 
         {/* Status Alerts */}
-        {syncSuccess && (
-          <Alert className="py-2 bg-emerald-500/10 text-emerald-700 border-emerald-500/25 dark:text-emerald-400">
-            <AlertDescription className="text-xs">
-              Account balances recalculated and synchronized with historical
-              transactions.
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {syncError && (
-          <Alert variant="destructive" className="py-2">
-            <AlertDescription className="text-xs">{syncError}</AlertDescription>
-          </Alert>
-        )}
-
         {loadError !== null && (
           <DataErrorState
             error={loadError}
             context="accounts data"
             variant="banner"
             onRetry={handleRetryLoad}
-            retrying={loadingAccounts || loadingAdjustments}
+            retrying={loadingAccounts || loadingFlows}
             onDismiss={() => setLoadError(null)}
           />
         )}
@@ -1153,9 +1178,9 @@ export default function AccountsPage() {
         )}
 
         {/* Per-Account Balance Cards */}
-        {!loadingAccounts && accounts.length > 0 && (
+        {!loadingAccounts && activeAccounts.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {accounts.map((acc) => (
+            {activeAccounts.map((acc) => (
               <Card key={acc.id} className="border-border shadow-sm bg-card">
                 <CardHeader className="pb-2 flex flex-row items-start justify-between space-y-0">
                   <div className="min-w-0">
@@ -1166,16 +1191,28 @@ export default function AccountsPage() {
                       Initial Ks {acc.initialBalance.toLocaleString()}
                     </p>
                   </div>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    className="text-muted-foreground hover:text-foreground shrink-0 -mr-1 -mt-1"
-                    onClick={() => handleOpenEditAccount(acc)}
-                    title="Edit account"
-                    aria-label="Edit account"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </Button>
+                  <div className="flex items-center gap-0.5 shrink-0 -mr-1 -mt-1">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => handleOpenEditAccount(acc)}
+                      title="Edit account"
+                      aria-label="Edit account"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                      onClick={() => handleOpenCloseAccount(acc)}
+                      title="Close account"
+                      aria-label="Close account"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-2">
                   <div className="text-xl font-bold font-sans tabular-nums text-foreground">
@@ -1183,10 +1220,14 @@ export default function AccountsPage() {
                   </div>
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums pt-1 border-t border-border/60">
                     <span className="text-emerald-600 dark:text-emerald-400">
-                      +{(cashInByAccount[acc.id] || 0).toLocaleString()}
+                      {loadingFlows
+                        ? "—"
+                        : `+${(cashInByAccount[acc.id] || 0).toLocaleString()}`}
                     </span>
                     <span className="text-rose-600 dark:text-rose-400">
-                      -{(cashOutByAccount[acc.id] || 0).toLocaleString()}
+                      {loadingFlows
+                        ? "—"
+                        : `-${(cashOutByAccount[acc.id] || 0).toLocaleString()}`}
                     </span>
                   </div>
                 </CardContent>
@@ -1214,6 +1255,9 @@ export default function AccountsPage() {
                     <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
                       Account
                     </TableHead>
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-center w-[92px]">
+                      Status
+                    </TableHead>
                     <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
                       Initial Balance
                     </TableHead>
@@ -1232,7 +1276,7 @@ export default function AccountsPage() {
                     <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[110px]">
                       Created
                     </TableHead>
-                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[64px]">
+                    <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right w-[96px]">
                       Actions
                     </TableHead>
                   </TableRow>
@@ -1241,7 +1285,7 @@ export default function AccountsPage() {
                   {loadingAccounts ? (
                     <TableRow className="hover:bg-transparent">
                       <TableCell
-                        colSpan={8}
+                        colSpan={9}
                         className="h-32 text-center text-xs text-muted-foreground"
                       >
                         <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
@@ -1250,7 +1294,7 @@ export default function AccountsPage() {
                     </TableRow>
                   ) : loadError !== null && accounts.length === 0 ? (
                     <TableRow className="hover:bg-transparent">
-                      <TableCell colSpan={8} className="p-0">
+                      <TableCell colSpan={9} className="p-0">
                         <DataErrorState
                           error={loadError}
                           context="accounts"
@@ -1263,7 +1307,7 @@ export default function AccountsPage() {
                   ) : accounts.length === 0 ? (
                     <TableRow className="hover:bg-transparent">
                       <TableCell
-                        colSpan={8}
+                        colSpan={9}
                         className="h-32 text-center text-xs text-muted-foreground"
                       >
                         No financial accounts configured.
@@ -1272,10 +1316,31 @@ export default function AccountsPage() {
                   ) : (
                     accounts.map((acc) => {
                       const growth = acc.currentBalance - acc.initialBalance;
+                      const closed = isAccountClosed(acc);
                       return (
-                        <TableRow key={acc.id}>
+                        <TableRow
+                          key={acc.id}
+                          className={closed ? "opacity-70" : ""}
+                        >
                           <TableCell className="px-3 py-2 text-[13px] font-medium capitalize">
-                            {acc.name}
+                            <div>{acc.name}</div>
+                            {closed && acc.closeReason && (
+                              <div className="text-[11px] font-normal text-muted-foreground truncate max-w-[200px]">
+                                {acc.closeReason}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="px-3 py-2 text-center">
+                            <Badge
+                              variant="outline"
+                              className={
+                                closed
+                                  ? "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-border bg-muted text-muted-foreground"
+                                  : "rounded-md px-1.5 py-0 h-5 text-[11px] font-medium border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                              }
+                            >
+                              {closed ? "Closed" : "Active"}
+                            </Badge>
                           </TableCell>
                           <TableCell className="px-3 py-2 text-[13px] text-right tabular-nums text-muted-foreground">
                             Ks {acc.initialBalance.toLocaleString()}
@@ -1302,16 +1367,41 @@ export default function AccountsPage() {
                             {formatDate(acc.createdAt)}
                           </TableCell>
                           <TableCell className="px-3 py-2 text-right">
-                            <Button
-                              onClick={() => handleOpenEditAccount(acc)}
-                              size="icon-sm"
-                              variant="ghost"
-                              className="text-muted-foreground hover:text-foreground"
-                              title="Edit account"
-                              aria-label="Edit account"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </Button>
+                            <div className="flex justify-end items-center gap-0.5">
+                              <Button
+                                onClick={() => handleOpenEditAccount(acc)}
+                                size="icon-sm"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-foreground"
+                                title="Edit account"
+                                aria-label="Edit account"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                              {closed ? (
+                                <Button
+                                  onClick={() => triggerReopenAccount(acc)}
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
+                                  title="Reopen account"
+                                  aria-label="Reopen account"
+                                >
+                                  <ArchiveRestore className="h-3.5 w-3.5" />
+                                </Button>
+                              ) : (
+                                <Button
+                                  onClick={() => handleOpenCloseAccount(acc)}
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                  title="Close account"
+                                  aria-label="Close account"
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                </Button>
+                              )}
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
@@ -1592,10 +1682,17 @@ export default function AccountsPage() {
                     onValueChange={setEditAdjAccountId}
                   >
                     <SelectTrigger id="editAdjAccount" className="w-full">
-                      <SelectValue placeholder="Select account" />
+                      <SelectValue
+                        placeholder={
+                          editAdjAccountId &&
+                          !activeAccounts.some((a) => a.id === editAdjAccountId)
+                            ? "Closed account (preserved)"
+                            : "Select account"
+                        }
+                      />
                     </SelectTrigger>
                     <SelectContent>
-                      {accounts.map((acc) => (
+                      {activeAccounts.map((acc) => (
                         <SelectItem key={acc.id} value={acc.id}>
                           {acc.name}
                         </SelectItem>
@@ -1678,6 +1775,33 @@ export default function AccountsPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Close Account Dialog */}
+      {closeAccountOpen && accountToClose && (
+        <CloseAccountDialog
+          key={accountToClose.id}
+          open={closeAccountOpen}
+          onOpenChange={(open) => {
+            setCloseAccountOpen(open);
+            if (!open) setAccountToClose(null);
+          }}
+          account={accountToClose}
+          activeAccounts={activeAccounts}
+          isDefaultAccount={accountToClose.id === defaultAccountId}
+          userId={profile?.uid || ""}
+          userEmail={profile?.email || ""}
+        />
+      )}
+
+      {/* Reopen Account Confirm Dialog */}
+      <ConfirmDialog
+        open={reopenConfirmOpen}
+        onOpenChange={setReopenConfirmOpen}
+        title="Reopen Account"
+        description={`Reopen "${accountToReopen?.name || ""}"? It will become available again for sales, income, expenses, transfers, and adjustments.`}
+        onConfirm={handleConfirmReopenAccount}
+        loading={reopeningAccount}
+      />
 
       {/* Delete Adjustment Confirm Dialog */}
       <ConfirmDialog
