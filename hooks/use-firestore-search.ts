@@ -20,6 +20,7 @@ interface UseFirestoreSearchOptions<T> {
   createQuery: () => Query;
   matcher: (item: T, query: string) => boolean;
   sort?: (items: T[]) => T[];
+  forceClientMode?: boolean;
   deps?: DependencyList;
   enabled?: boolean;
   pageSizeDefault?: number;
@@ -31,7 +32,9 @@ interface UseFirestoreSearchResult<T> {
   setSearchInput: (value: string) => void;
   debouncedQuery: string;
   isSearching: boolean;
+  isClientMode: boolean;
   clearSearch: () => void;
+  resetPage: () => void;
   items: T[];
   loading: boolean;
   error: Error | null;
@@ -47,14 +50,15 @@ interface UseFirestoreSearchResult<T> {
 }
 
 /**
- * On-demand full-collection search hook with in-memory caching.
- * Keeps normal pagination untouched while the search bar is empty,
- * then fetches all accessible records once when the user searches.
+ * On-demand full-collection search & sort hook with in-memory caching.
+ * Keeps normal server pagination untouched while search and custom sort are inactive,
+ * then fetches all accessible records once when searching or sorting.
  */
 export function useFirestoreSearch<T>({
   createQuery,
   matcher,
   sort,
+  forceClientMode = false,
   deps = [],
   enabled = true,
   pageSizeDefault = 10,
@@ -72,7 +76,6 @@ export function useFirestoreSearch<T>({
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
   const createQueryRef = useRef(createQuery);
-  const sortRef = useRef(sort);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -84,10 +87,6 @@ export function useFirestoreSearch<T>({
   useEffect(() => {
     createQueryRef.current = createQuery;
   }, [createQuery]);
-
-  useEffect(() => {
-    sortRef.current = sort;
-  }, [sort]);
 
   // Reset cache whenever access-scoping dependencies change (e.g. role change)
   useEffect(() => {
@@ -136,7 +135,7 @@ export function useFirestoreSearch<T>({
       const docs = snapshot.docs.map(
         (d) => ({ id: d.id, ...d.data() }) as unknown as T
       );
-      setCachedItems(sortRef.current ? sortRef.current(docs) : docs);
+      setCachedItems(docs);
       cacheLoadedRef.current = true;
       setError(null);
     } catch (err) {
@@ -157,21 +156,25 @@ export function useFirestoreSearch<T>({
   }, [enabled]);
 
   const isSearching = debouncedQuery.length > 0;
+  const isClientMode = isSearching || forceClientMode;
 
-  // Trigger initial full fetch once the user starts searching
+  // Trigger initial full fetch once the user starts searching or sorting
   useEffect(() => {
-    if (!enabled || !isSearching || cacheLoadedRef.current) return;
+    if (!enabled || !isClientMode || cacheLoadedRef.current) return;
     void fetchAllRecords();
-  }, [enabled, isSearching, fetchAllRecords]);
+  }, [enabled, isClientMode, fetchAllRecords]);
 
-  const filteredItems = useMemo(() => {
-    if (!isSearching) return [];
-    return cachedItems.filter((item) => matcher(item, debouncedQuery));
-  }, [cachedItems, debouncedQuery, isSearching, matcher]);
+  const processedItems = useMemo(() => {
+    if (!isClientMode) return [];
+    const filtered = isSearching
+      ? cachedItems.filter((item) => matcher(item, debouncedQuery))
+      : cachedItems;
+    return sort ? sort(filtered) : filtered;
+  }, [cachedItems, debouncedQuery, isSearching, isClientMode, matcher, sort]);
 
   const pagination = useMemo(
-    () => paginateItems(filteredItems, page, pageSize),
-    [filteredItems, page, pageSize]
+    () => paginateItems(processedItems, page, pageSize),
+    [processedItems, page, pageSize]
   );
 
   const setSearchInput = useCallback((value: string) => {
@@ -182,6 +185,10 @@ export function useFirestoreSearch<T>({
     setSearchInputState("");
     setDebouncedQuery("");
     setError(null);
+    setPage(1);
+  }, []);
+
+  const resetPage = useCallback(() => {
     setPage(1);
   }, []);
 
@@ -204,12 +211,12 @@ export function useFirestoreSearch<T>({
 
   const invalidateCache = useCallback(async () => {
     cacheLoadedRef.current = false;
-    if (isSearching) {
+    if (isClientMode) {
       await fetchAllRecords();
     } else {
       setCachedItems([]);
     }
-  }, [isSearching, fetchAllRecords]);
+  }, [isClientMode, fetchAllRecords]);
 
   const retry = useCallback(async () => {
     cacheLoadedRef.current = false;
@@ -221,7 +228,9 @@ export function useFirestoreSearch<T>({
     setSearchInput,
     debouncedQuery,
     isSearching,
+    isClientMode,
     clearSearch,
+    resetPage,
     items: pagination.pageItems,
     loading,
     error,

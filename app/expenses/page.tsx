@@ -47,9 +47,17 @@ import { DataErrorState } from "@/components/data-error-state";
 import { DateFilterBar } from "@/components/date-filter-bar";
 import { PaginationControls } from "@/components/pagination-controls";
 import { SearchInput } from "@/components/search-input";
+import { SortableTableHead } from "@/components/sortable-table-head";
 import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
 import { useFirestoreSearch } from "@/hooks/use-firestore-search";
 import { matchesExpenseSearch } from "@/lib/search-utils";
+import {
+  cycleSortState,
+  formatSortLabel,
+  sortRecords,
+  type SortField,
+  type SortState,
+} from "@/lib/sort-utils";
 import {
   INITIAL_DATE_FILTER,
   resolveDateRange,
@@ -74,7 +82,7 @@ import {
 } from "@/lib/permissions";
 import { getActionErrorMessage } from "@/lib/firestore-error";
 import { validateExpenseInput } from "@/lib/expense-utils";
-import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import { Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 
 interface Expense {
   id: string;
@@ -409,6 +417,7 @@ export default function ExpensesPage() {
   const [dateFilter, setDateFilter] = useState<DateFilterValue>(
     INITIAL_DATE_FILTER
   );
+  const [sortState, setSortState] = useState<SortState | null>(null);
 
   React.useEffect(() => {
     if (!profile) return;
@@ -476,18 +485,23 @@ export default function ExpensesPage() {
     !!profile
   );
 
-  const sortExpensesList = React.useCallback((list: Expense[]) => {
-    return [...list].sort((a, b) => {
-      const dateCompare = b.date.localeCompare(a.date);
-      if (dateCompare !== 0) return dateCompare;
-      return (b.createdAt || "").localeCompare(a.createdAt || "");
-    });
-  }, []);
+  const sortExpensesList = React.useCallback(
+    (list: Expense[]) =>
+      sortRecords(
+        list,
+        sortState,
+        (e) => e.date,
+        (e) => e.amount,
+        (e) => e.createdAt || ""
+      ),
+    [sortState]
+  );
 
   const search = useFirestoreSearch<Expense>({
     createQuery: createExpensesQuery,
     matcher: matchesExpenseSearch,
     sort: sortExpensesList,
+    forceClientMode: sortState !== null,
     deps: [profile?.role, filterStartDate, filterEndDate],
     enabled: !!profile,
     pageSizeDefault: 10,
@@ -498,13 +512,27 @@ export default function ExpensesPage() {
     [expenses, sortExpensesList]
   );
 
-  const activeItems = search.isSearching ? search.items : sortedExpenses;
-  const activeLoading = search.isSearching ? search.loading : loading;
-  const activeError = search.isSearching ? search.error : error;
-  const activePage = search.isSearching ? search.page : page;
-  const activePageSize = search.isSearching ? search.pageSize : pageSize;
-  const activeTotalCount = search.isSearching ? search.totalCount : totalCount;
-  const activeHasMore = search.isSearching ? search.hasMore : hasMore;
+  const isClientMode = search.isClientMode;
+  const activeItems = isClientMode ? search.items : sortedExpenses;
+  const activeLoading = isClientMode ? search.loading : loading;
+  const activeError = isClientMode ? search.error : error;
+  const activePage = isClientMode ? search.page : page;
+  const activePageSize = isClientMode ? search.pageSize : pageSize;
+  const activeTotalCount = isClientMode ? search.totalCount : totalCount;
+  const activeHasMore = isClientMode ? search.hasMore : hasMore;
+
+  const handleToggleSort = React.useCallback(
+    (field: SortField) => {
+      setSortState((prev) => cycleSortState(prev, field));
+      search.resetPage();
+    },
+    [search]
+  );
+
+  const handleClearSort = React.useCallback(() => {
+    setSortState(null);
+    search.resetPage();
+  }, [search]);
 
   const refreshAll = React.useCallback(async () => {
     await Promise.allSettled([refresh(), search.invalidateCache()]);
@@ -584,6 +612,19 @@ export default function ExpensesPage() {
                 ? `${activeTotalCount} matching ${activeTotalCount === 1 ? "expense" : "expenses"}`
                 : `${totalCount} ${totalCount === 1 ? "expense" : "expenses"}`}
             </div>
+            {sortState && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={handleClearSort}
+                className="gap-1 text-[11px] font-normal text-foreground"
+                title="Clear sort"
+              >
+                <span>{formatSortLabel(sortState, "Amount")}</span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </Button>
+            )}
           </div>
           <Button size="sm" onClick={() => setCreateDialogOpen(true)} className="shrink-0">
             <Plus className="h-3.5 w-3.5" />
@@ -604,9 +645,13 @@ export default function ExpensesPage() {
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/30 hover:bg-muted/30">
-                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[108px]">
-                  Date
-                </TableHead>
+                <SortableTableHead
+                  label="Date"
+                  field="date"
+                  sort={sortState}
+                  onToggle={handleToggleSort}
+                  className="w-[108px]"
+                />
                 <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
                   Title
                 </TableHead>
@@ -619,9 +664,13 @@ export default function ExpensesPage() {
                 <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
                   Account
                 </TableHead>
-                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
-                  Amount
-                </TableHead>
+                <SortableTableHead
+                  label="Amount"
+                  field="amount"
+                  sort={sortState}
+                  onToggle={handleToggleSort}
+                  align="right"
+                />
                 {isAdmin && (
                   <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-center w-[96px]">
                     Visibility
@@ -642,7 +691,9 @@ export default function ExpensesPage() {
                     <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
                     {search.isSearching
                       ? "Searching expenses..."
-                      : "Loading expenses..."}
+                      : sortState
+                        ? "Sorting expenses..."
+                        : "Loading expenses..."}
                   </TableCell>
                 </TableRow>
               ) : activeError ? (
@@ -653,7 +704,7 @@ export default function ExpensesPage() {
                       context="expenses"
                       variant="inline"
                       onRetry={() =>
-                        void (search.isSearching ? search.retry() : refresh())
+                        void (isClientMode ? search.retry() : refresh())
                       }
                       retrying={activeLoading}
                     />
@@ -786,10 +837,10 @@ export default function ExpensesPage() {
               pageSize={activePageSize}
               totalCount={activeTotalCount}
               onPageSizeChange={
-                search.isSearching ? search.setPageSize : setPageSize
+                isClientMode ? search.setPageSize : setPageSize
               }
-              onPrevPage={search.isSearching ? search.prevPage : prevPage}
-              onNextPage={search.isSearching ? search.nextPage : nextPage}
+              onPrevPage={isClientMode ? search.prevPage : prevPage}
+              onNextPage={isClientMode ? search.nextPage : nextPage}
               hasMore={activeHasMore}
               loading={activeLoading}
             />

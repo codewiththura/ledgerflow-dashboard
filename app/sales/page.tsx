@@ -32,9 +32,17 @@ import { DataErrorState } from "@/components/data-error-state";
 import { DateFilterBar } from "@/components/date-filter-bar";
 import { PaginationControls } from "@/components/pagination-controls";
 import { SearchInput } from "@/components/search-input";
+import { SortableTableHead } from "@/components/sortable-table-head";
 import { useFirestorePagination } from "@/hooks/use-firestore-pagination";
 import { useFirestoreSearch } from "@/hooks/use-firestore-search";
 import { matchesSaleSearch } from "@/lib/search-utils";
+import {
+  cycleSortState,
+  formatSortLabel,
+  sortRecords,
+  type SortField,
+  type SortState,
+} from "@/lib/sort-utils";
 import {
   INITIAL_DATE_FILTER,
   resolveDateRange,
@@ -51,7 +59,7 @@ import {
   isAdminRole,
   requiresSharedScope,
 } from "@/lib/permissions";
-import { Eye, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import { Eye, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { ManageDiscountsDialog } from "@/components/sales/manage-discounts-dialog";
 import { ManageServicesDialog } from "@/components/sales/manage-services-dialog";
 import { SaleDetailsDialog } from "@/components/sales/sale-details-dialog";
@@ -120,6 +128,7 @@ export default function SalesPage() {
   const [dateFilter, setDateFilter] = useState<DateFilterValue>(
     INITIAL_DATE_FILTER
   );
+  const [sortState, setSortState] = useState<SortState | null>(null);
 
   useEffect(() => {
     if (!profile) return;
@@ -258,32 +267,54 @@ export default function SalesPage() {
     !!profile
   );
 
-  const sortSalesList = React.useCallback((list: Sale[]) => {
-    return [...list].sort((a, b) => {
-      const dateCompare = b.date.localeCompare(a.date);
-      if (dateCompare !== 0) return dateCompare;
-      return (b.createdAt || "").localeCompare(a.createdAt || "");
-    });
-  }, []);
+  const sortSalesList = React.useCallback(
+    (list: Sale[]) =>
+      sortRecords(
+        list,
+        sortState,
+        (s) => s.date,
+        (s) => s.total,
+        (s) => s.createdAt || ""
+      ),
+    [sortState]
+  );
 
   const search = useFirestoreSearch<Sale>({
     createQuery: createSalesQuery,
     matcher: matchesSaleSearch,
     sort: sortSalesList,
+    forceClientMode: sortState !== null,
     deps: [profile?.role, filterStartDate, filterEndDate],
     enabled: !!profile,
     pageSizeDefault: 10,
   });
 
-  const sortedSales = React.useMemo(() => sortSalesList(sales), [sales, sortSalesList]);
+  const sortedSales = React.useMemo(
+    () => sortSalesList(sales),
+    [sales, sortSalesList]
+  );
 
-  const activeItems = search.isSearching ? search.items : sortedSales;
-  const activeLoading = search.isSearching ? search.loading : loading;
-  const activeError = search.isSearching ? search.error : error;
-  const activePage = search.isSearching ? search.page : page;
-  const activePageSize = search.isSearching ? search.pageSize : pageSize;
-  const activeTotalCount = search.isSearching ? search.totalCount : totalCount;
-  const activeHasMore = search.isSearching ? search.hasMore : hasMore;
+  const isClientMode = search.isClientMode;
+  const activeItems = isClientMode ? search.items : sortedSales;
+  const activeLoading = isClientMode ? search.loading : loading;
+  const activeError = isClientMode ? search.error : error;
+  const activePage = isClientMode ? search.page : page;
+  const activePageSize = isClientMode ? search.pageSize : pageSize;
+  const activeTotalCount = isClientMode ? search.totalCount : totalCount;
+  const activeHasMore = isClientMode ? search.hasMore : hasMore;
+
+  const handleToggleSort = React.useCallback(
+    (field: SortField) => {
+      setSortState((prev) => cycleSortState(prev, field));
+      search.resetPage();
+    },
+    [search]
+  );
+
+  const handleClearSort = React.useCallback(() => {
+    setSortState(null);
+    search.resetPage();
+  }, [search]);
 
   const refreshAll = React.useCallback(async () => {
     await Promise.allSettled([refresh(), search.invalidateCache()]);
@@ -375,6 +406,19 @@ export default function SalesPage() {
                 ? `${activeTotalCount} matching ${activeTotalCount === 1 ? "sale" : "sales"}`
                 : `${totalCount} ${totalCount === 1 ? "sale" : "sales"}`}
             </div>
+            {sortState && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={handleClearSort}
+                className="gap-1 text-[11px] font-normal text-foreground"
+                title="Clear sort"
+              >
+                <span>{formatSortLabel(sortState, "Total")}</span>
+                <X className="h-3 w-3 text-muted-foreground" />
+              </Button>
+            )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <ManageDiscountsDialog
@@ -405,9 +449,13 @@ export default function SalesPage() {
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/30 hover:bg-muted/30">
-                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground w-[108px]">
-                  Date
-                </TableHead>
+                <SortableTableHead
+                  label="Date"
+                  field="date"
+                  sort={sortState}
+                  onToggle={handleToggleSort}
+                  className="w-[108px]"
+                />
                 <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
                   Customer
                 </TableHead>
@@ -420,9 +468,13 @@ export default function SalesPage() {
                 <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground">
                   Account
                 </TableHead>
-                <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-right">
-                  Total
-                </TableHead>
+                <SortableTableHead
+                  label="Total"
+                  field="amount"
+                  sort={sortState}
+                  onToggle={handleToggleSort}
+                  align="right"
+                />
                 {isAdmin && (
                   <TableHead className="h-9 px-3 text-xs font-medium text-muted-foreground text-center w-[96px]">
                     Visibility
@@ -441,7 +493,11 @@ export default function SalesPage() {
                     className="h-32 text-center text-xs text-muted-foreground"
                   >
                     <Loader2 className="h-4 w-4 animate-spin inline-block mr-2 align-middle" />
-                    {search.isSearching ? "Searching sales..." : "Loading sales..."}
+                    {search.isSearching
+                      ? "Searching sales..."
+                      : sortState
+                        ? "Sorting sales..."
+                        : "Loading sales..."}
                   </TableCell>
                 </TableRow>
               ) : activeError ? (
@@ -452,7 +508,7 @@ export default function SalesPage() {
                       context="sales"
                       variant="inline"
                       onRetry={() =>
-                        void (search.isSearching ? search.retry() : refresh())
+                        void (isClientMode ? search.retry() : refresh())
                       }
                       retrying={activeLoading}
                     />
@@ -648,10 +704,10 @@ export default function SalesPage() {
               pageSize={activePageSize}
               totalCount={activeTotalCount}
               onPageSizeChange={
-                search.isSearching ? search.setPageSize : setPageSize
+                isClientMode ? search.setPageSize : setPageSize
               }
-              onPrevPage={search.isSearching ? search.prevPage : prevPage}
-              onNextPage={search.isSearching ? search.nextPage : nextPage}
+              onPrevPage={isClientMode ? search.prevPage : prevPage}
+              onNextPage={isClientMode ? search.nextPage : nextPage}
               hasMore={activeHasMore}
               loading={activeLoading}
             />
