@@ -316,6 +316,17 @@ describe("Pending Installments, Channels, Expenses, Activity & Quick Metrics", (
     assert.equal(summary.topExpenses[0].title, "Internet");
     assert.equal(summary.topExpenses[0].amount, 55000);
     assert.equal(summary.topExpenses[0].count, 2);
+
+    const manyExpenses = Array.from({ length: 25 }, (_, i) => ({
+      title: `Expense ${i + 1}`,
+      amount: (i + 1) * 1000,
+      date: "2026-12-01",
+      expenseType: "business",
+    }));
+    const capped = computeExpenseBreakdown(manyExpenses, 20);
+    assert.equal(capped.topExpenses.length, 20);
+    assert.equal(capped.topExpenses[0].title, "Expense 25");
+    assert.equal(capped.topExpenses[19].title, "Expense 6");
   });
 
   it("builds recent activity sorted by date desc and respects limit", () => {

@@ -277,6 +277,7 @@ export async function initializeDefaultAccounts(createdBy: string) {
         name: "Kpay",
         initialBalance: 0,
         currentBalance: 0,
+        status: "active",
         createdBy,
         createdAt: new Date().toISOString(),
       });
@@ -284,6 +285,7 @@ export async function initializeDefaultAccounts(createdBy: string) {
         name: "Aya",
         initialBalance: 0,
         currentBalance: 0,
+        status: "active",
         createdBy,
         createdAt: new Date().toISOString(),
       });
@@ -316,6 +318,7 @@ export async function createAccount(
     name: normalizedName,
     initialBalance,
     currentBalance: initialBalance,
+    status: "active",
     createdBy,
     createdAt: new Date().toISOString(),
   });

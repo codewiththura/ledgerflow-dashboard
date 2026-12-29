@@ -119,7 +119,7 @@ service cloud.firestore {
       allow create, delete: if isAdmin();
       allow update: if isAdmin() || (
         isApproved() &&
-        resource.data.status != "closed" &&
+        resource.data.get("status", "active") != "closed" &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(["currentBalance"]) &&
         request.resource.data.currentBalance is number
       );

@@ -607,7 +607,7 @@ export default function DashboardPage() {
   );
 
   const expenseBreakdown = useMemo(
-    () => computeExpenseBreakdown(filteredData.filteredExpenses, 5),
+    () => computeExpenseBreakdown(filteredData.filteredExpenses, 20),
     [filteredData.filteredExpenses]
   );
 
