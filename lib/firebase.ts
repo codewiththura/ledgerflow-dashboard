@@ -9,19 +9,17 @@ const firebaseConfig = {
   storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
   messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID,
+  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID
 };
 
-// Initialize Firebase singleton
+// Initialize Firebase
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-// Explicitly set browser local persistence for Auth only in browser context
-if (typeof window !== "undefined") {
-  setPersistence(auth, browserLocalPersistence).catch((err) => {
-    console.error("Error setting Firebase Auth persistence:", err);
-  });
-}
+// Explicitly set browser local persistence for Auth
+setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn("Error setting Firebase Auth persistence:", err);
+});
 
 // Initialize Firestore (no persistent local cache to avoid resume token/listen issues in production)
 const db = getFirestore(app);

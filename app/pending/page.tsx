@@ -2,17 +2,38 @@
 
 import React, { useState } from "react";
 import { useAuth } from "@/context/auth-context";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 
 export default function PendingApprovalPage() {
   const { user, logout, refreshProfile } = useAuth();
   const [checking, setChecking] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleCheckStatus = async () => {
+    setError(null);
     setChecking(true);
-    await refreshProfile();
-    setChecking(false);
+    try {
+      await refreshProfile();
+    } catch (err) {
+      setError(
+        getActionErrorMessage(err, "Unable to refresh status. Please try again.")
+      );
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
   return (
@@ -25,6 +46,11 @@ export default function PendingApprovalPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 font-sans text-sm text-muted-foreground">
+          {error && (
+            <Alert variant="destructive" className="text-left py-2">
+              <AlertDescription className="text-xs">{error}</AlertDescription>
+            </Alert>
+          )}
           <p>
             Your email is: <strong className="text-foreground">{user?.email}</strong>
           </p>
@@ -33,11 +59,11 @@ export default function PendingApprovalPage() {
           </p>
         </CardContent>
         <CardFooter className="flex flex-col sm:flex-row gap-2 justify-center">
-          <Button onClick={handleCheckStatus} disabled={checking} variant="outline" className="w-full sm:w-auto">
+          <Button onClick={() => void handleCheckStatus()} disabled={checking || loggingOut} variant="outline" className="w-full sm:w-auto">
             {checking ? "Checking..." : "Refresh Status"}
           </Button>
-          <Button onClick={logout} variant="destructive" className="w-full sm:w-auto">
-            Log Out
+          <Button onClick={() => void handleLogout()} disabled={checking || loggingOut} variant="destructive" className="w-full sm:w-auto">
+            {loggingOut ? "Logging out..." : "Log Out"}
           </Button>
         </CardFooter>
       </Card>

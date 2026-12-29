@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { getActionErrorMessage } from "@/lib/firestore-error";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -24,16 +25,20 @@ export default function LoginPage() {
     try {
       await signInWithEmailAndPassword(auth, email, password);
     } catch (err) {
-      console.error("Login error:", err);
+      console.warn("Login error:", err);
       const firebaseError = err as { code?: string; message?: string };
       if (
-        firebaseError.code === "auth/user-not-found" || 
-        firebaseError.code === "auth/wrong-password" || 
+        firebaseError.code === "auth/user-not-found" ||
+        firebaseError.code === "auth/wrong-password" ||
         firebaseError.code === "auth/invalid-credential"
       ) {
         setError("Invalid email or password.");
+      } else if (firebaseError.code === "auth/invalid-email") {
+        setError("Please enter a valid email address.");
+      } else if (firebaseError.code === "auth/too-many-requests") {
+        setError("Too many failed attempts. Please wait a moment and try again.");
       } else {
-        setError(firebaseError.message || "An error occurred during login.");
+        setError(getActionErrorMessage(err, "An error occurred during login."));
       }
       setLoading(false);
     }
@@ -65,6 +70,7 @@ export default function LoginPage() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
+                disabled={loading}
                 className="w-full"
               />
             </div>
@@ -77,6 +83,7 @@ export default function LoginPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
+                disabled={loading}
                 className="w-full"
               />
             </div>

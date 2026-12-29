@@ -1,25 +1,26 @@
 "use client";
 
 import React, { useState } from "react";
-import { Trash2 } from "lucide-react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { addDoc, collection, deleteDoc, doc } from "firebase/firestore";
+import { db } from "@/lib/firebase";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { RequiredLabel } from "@/components/required-label";
-import { createDiscount, deleteDiscount } from "@/services/catalog.service";
-import type { Discount } from "@/types/catalog";
+import { getActionErrorMessage } from "@/lib/firestore-error";
+import { Loader2, Plus, Tag, Trash2 } from "lucide-react";
+import type { DiscountItem } from "./types";
 
 interface ManageDiscountsDialogProps {
-  discounts: Discount[];
+  discounts: DiscountItem[];
   userId: string;
 }
 
@@ -32,6 +33,7 @@ export function ManageDiscountsDialog({
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,124 +43,159 @@ export function ManageDiscountsDialog({
       setError("Discount name is required.");
       return;
     }
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      setError("Discount value must be a valid positive number.");
+    if (isNaN(parsed) || parsed <= 0) {
+      setError("Value must be a positive number.");
       return;
     }
 
     setSaving(true);
     try {
-      await createDiscount(name, parsed, userId);
+      await addDoc(collection(db, "discounts"), {
+        name: name.trim(),
+        value: parsed,
+        createdBy: userId,
+        createdAt: new Date().toISOString(),
+      });
       setName("");
       setValue("");
     } catch (err) {
-      console.error("Error creating discount:", err);
-      setError("Failed to save discount.");
+      console.warn("Error creating discount:", err);
+      setError(getActionErrorMessage(err, "Failed to save discount."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    setError(null);
+    setDeletingId(id);
     try {
-      await deleteDiscount(id);
+      await deleteDoc(doc(db, "discounts", id));
     } catch (err) {
-      console.error("Error deleting discount:", err);
+      console.warn("Error deleting discount:", err);
+      setError(getActionErrorMessage(err, "Failed to delete discount."));
+    } finally {
+      setDeletingId(null);
     }
   };
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" className="flex items-center gap-2">
-          Manage Discounts
+        <Button variant="outline" size="sm">
+          <Tag className="h-3.5 w-3.5" />
+          Discounts
         </Button>
       </DialogTrigger>
-      <DialogContent className="w-[95vw] sm:max-w-[450px] max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Manage Predefined Discounts</DialogTitle>
-          <DialogDescription>
-            Add or delete predefined discounts.
-          </DialogDescription>
+      <DialogContent
+        aria-describedby={undefined}
+        className="sm:max-w-[440px] p-0 gap-0 overflow-hidden flex flex-col max-h-[90dvh] sm:max-h-[85vh]"
+      >
+        <DialogHeader className="shrink-0 px-4 sm:px-5 py-4 pr-12 border-b border-border">
+          <DialogTitle className="text-sm font-semibold">
+            Manage Discounts
+          </DialogTitle>
         </DialogHeader>
-        <div className="space-y-4 py-4 font-sans text-sm">
+
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-4">
           {error && (
-            <Alert variant="destructive">
-              <AlertTitle>Error</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
+            <Alert variant="destructive" className="py-2">
+              <AlertDescription className="text-xs">{error}</AlertDescription>
             </Alert>
           )}
 
-          <form onSubmit={handleAdd} className="flex gap-2 items-end">
-            <div className="flex-1 space-y-1">
-              <RequiredLabel htmlFor="newDiscountName" required>
+          <form onSubmit={handleAdd} className="grid grid-cols-1 sm:flex sm:items-end gap-2">
+            <div className="flex-1 space-y-1.5">
+              <RequiredLabel htmlFor="discount-name" required>
                 Name
               </RequiredLabel>
               <Input
-                id="newDiscountName"
+                id="discount-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="E.g. Bundle Discount"
+                placeholder="Bundle discount"
                 required
               />
             </div>
-            <div className="w-28 space-y-1">
-              <RequiredLabel htmlFor="newDiscountValue" required>
-                Value (Ks)
-              </RequiredLabel>
-              <Input
-                id="newDiscountValue"
-                type="number"
-                min="1"
-                value={value}
-                onChange={(e) => setValue(e.target.value)}
-                placeholder="9000"
-                required
-              />
+            <div className="flex items-end gap-2">
+              <div className="flex-1 sm:w-28 space-y-1.5">
+                <RequiredLabel htmlFor="discount-value" required>
+                  Amount (Ks)
+                </RequiredLabel>
+                <Input
+                  id="discount-value"
+                  type="number"
+                  min="1"
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                  placeholder="0"
+                  className="text-right tabular-nums"
+                  required
+                />
+              </div>
+              <Button type="submit" disabled={saving} className="h-10 sm:h-8">
+                <Plus className="h-3.5 w-3.5" />
+                {saving ? "Adding" : "Add"}
+              </Button>
             </div>
-            <Button type="submit" disabled={saving} className="h-9 px-3">
-              Add
-            </Button>
           </form>
 
-          <div className="border-t border-border pt-4">
-            <span className="font-bold text-xs text-muted-foreground uppercase tracking-wider block mb-2">
-              Discounts List
-            </span>
+          <div className="border-t border-border pt-3">
+            <div className="text-xs font-medium text-muted-foreground mb-2">
+              Saved ({discounts.length})
+            </div>
             {discounts.length === 0 ? (
-              <div className="text-xs text-muted-foreground py-2 italic text-center">
-                No predefined discounts created.
+              <div className="py-6 text-center text-xs text-muted-foreground">
+                No discounts saved.
               </div>
             ) : (
-              <div className="space-y-2 max-h-[250px] overflow-y-auto pr-1">
+              <div className="divide-y divide-border border border-border rounded-md max-h-[240px] overflow-y-auto">
                 {discounts.map((d) => (
                   <div
                     key={d.id}
-                    className="flex justify-between items-center bg-muted/40 p-2 rounded border border-border"
+                    className="flex items-center justify-between px-3 py-2 text-[13px]"
                   >
-                    <div>
-                      <span className="font-medium">{d.name}</span>
-                      <span className="text-xs text-muted-foreground ml-2">
-                        ({d.value.toLocaleString()} Ks)
+                    <div className="min-w-0 truncate pr-2">
+                      <span className="font-medium text-foreground">
+                        {d.name}
                       </span>
                     </div>
-                    <Button
-                      onClick={() => handleDelete(d.id)}
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-destructive"
-                      aria-label={`Delete ${d.name}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        Ks {d.value.toLocaleString()}
+                      </span>
+                      <Button
+                        type="button"
+                        onClick={() => void handleDelete(d.id)}
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={deletingId !== null}
+                        className="text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                        aria-label={`Delete ${d.name}`}
+                      >
+                        {deletingId === d.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </div>
         </div>
-        <DialogFooter>
-          <Button onClick={() => setOpen(false)}>Done</Button>
+
+        <DialogFooter className="shrink-0 mx-0 mb-0 rounded-none border-t border-border bg-muted/30 px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3 flex-row justify-end">
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full sm:w-auto h-10 sm:h-7"
+            onClick={() => setOpen(false)}
+          >
+            Done
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

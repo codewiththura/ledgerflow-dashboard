@@ -1,23 +1,21 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 "use client";
 
+import { useState, useEffect, useCallback, useRef, DependencyList } from "react";
 import {
-  useState,
-  useEffect,
-  useCallback,
-  useRef,
-  useMemo,
-  type DependencyList,
-} from "react";
-import {
-  type Query,
-  type QueryDocumentSnapshot,
-  getCountFromServer,
+  Query,
+  getDocs,
   limit,
-  query,
   startAfter,
+  query,
+  getCountFromServer,
+  QueryDocumentSnapshot,
 } from "firebase/firestore";
-import { getDocsWithTimeout } from "@/lib/firestore-utils";
+
+import {
+  DEFAULT_FIRESTORE_TIMEOUT_MS,
+  withTimeout,
+} from "@/lib/firestore-timeout";
 
 interface UsePaginationResult<T> {
   items: T[];
@@ -34,9 +32,6 @@ interface UsePaginationResult<T> {
   refresh: () => Promise<void>;
 }
 
-/**
- * Cursor-based Firestore pagination hook with stale-request protection and timeout cleanup.
- */
 export function useFirestorePagination<T>(
   createQuery: () => Query,
   pageSizeDefault: number = 10,
@@ -49,42 +44,59 @@ export function useFirestorePagination<T>(
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(pageSizeDefault);
   const [totalCount, setTotalCount] = useState(0);
+  const [hasMoreFromFetch, setHasMoreFromFetch] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
+  // Stack of document snapshots representing the start boundary of each page.
+  // pageCursorsRef.current[0] corresponds to page 1 (which starts at null).
+  // pageCursorsRef.current[1] is the cursor to start page 2, and so on.
   const pageCursorsRef = useRef<(QueryDocumentSnapshot | null)[]>([null]);
-  const activeRequestIdRef = useRef(0);
-  const createQueryRef = useRef(createQuery);
 
+  // Tracks the latest active request so slow/stale responses never overwrite newer state.
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Keep createQuery stable to prevent infinite loops, but reference it dynamically.
+  const createQueryRef = useRef(createQuery);
   useEffect(() => {
     createQueryRef.current = createQuery;
   }, [createQuery]);
 
-  // Fetch total count and reset pagination when dependencies change
+  const fetchCount = useCallback(async () => {
+    try {
+      const q = createQueryRef.current();
+      const snapshot = await withTimeout(
+        getCountFromServer(q),
+        DEFAULT_FIRESTORE_TIMEOUT_MS,
+        "getCountFromServer timeout"
+      );
+      if (mountedRef.current) {
+        setTotalCount(snapshot.data().count);
+      }
+    } catch (err) {
+      console.warn("Error getting collection count:", err);
+    }
+  }, []);
+
+  // Fetch count and reset page state when dependencies change
   useEffect(() => {
     if (!enabled) return;
 
-    let active = true;
-    async function fetchCount() {
-      try {
-        const snapshot = await getCountFromServer(createQueryRef.current());
-        if (active) {
-          setTotalCount(snapshot.data().count);
-        }
-      } catch (err) {
-        console.error("Error getting count:", err);
-      }
-    }
-
     setPage(1);
     pageCursorsRef.current = [null];
-    fetchCount();
-
-    return () => {
-      active = false;
-    };
+    setReloadTick((t) => t + 1);
+    void fetchCount();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, enabled]);
+  }, [...deps, enabled, fetchCount]);
 
-  // Reset cursors when pageSize changes
+  // Reset page and cursors when pageSize changes
   useEffect(() => {
     if (!enabled) return;
     setPage(1);
@@ -97,38 +109,57 @@ export function useFirestorePagination<T>(
       currentSize: number,
       cursor: QueryDocumentSnapshot | null
     ) => {
-      const requestId = ++activeRequestIdRef.current;
+      const requestId = ++requestIdRef.current;
       setLoading(true);
       setError(null);
 
       try {
         const baseQ = createQueryRef.current();
-        const paginatedQ = cursor
-          ? query(baseQ, startAfter(cursor), limit(currentSize + 1))
-          : query(baseQ, limit(currentSize + 1));
+        let paginatedQ = query(baseQ, limit(currentSize + 1));
 
-        const snapshot = await getDocsWithTimeout(paginatedQ);
+        if (cursor) {
+          paginatedQ = query(baseQ, startAfter(cursor), limit(currentSize + 1));
+        }
 
-        // Ignore stale response if a newer request started
-        if (requestId !== activeRequestIdRef.current) return;
+        const snapshot = await withTimeout(
+          getDocs(paginatedQ),
+          DEFAULT_FIRESTORE_TIMEOUT_MS,
+          "getDocs timeout"
+        );
+
+        // Ignore stale or unmounted responses
+        if (!mountedRef.current || requestId !== requestIdRef.current) {
+          return;
+        }
 
         const docs = snapshot.docs;
         const hasMorePage = docs.length > currentSize;
         const pageDocs = hasMorePage ? docs.slice(0, currentSize) : docs;
 
-        setItems(
-          pageDocs.map((d) => ({ id: d.id, ...d.data() } as unknown as T))
+        const results = pageDocs.map(
+          (d) => ({ id: d.id, ...d.data() }) as unknown as T
         );
+        setItems(results);
+        setHasMoreFromFetch(hasMorePage);
+        setError(null);
 
+        // If there is a next page, save the last document's snapshot as the cursor for the next page
         if (hasMorePage && pageDocs.length > 0) {
-          pageCursorsRef.current[pageIndex] = pageDocs[pageDocs.length - 1];
+          const nextCursor = pageDocs[pageDocs.length - 1];
+          pageCursorsRef.current[pageIndex] = nextCursor;
         }
       } catch (err) {
-        if (requestId !== activeRequestIdRef.current) return;
-        console.error("Pagination fetch error:", err);
-        setError(err instanceof Error ? err : new Error("Failed to load records"));
+        if (!mountedRef.current || requestId !== requestIdRef.current) {
+          return;
+        }
+        console.warn("Pagination fetch error:", err);
+        setError(
+          err instanceof Error
+            ? err
+            : new Error("Failed to load records from database.")
+        );
       } finally {
-        if (requestId === activeRequestIdRef.current) {
+        if (mountedRef.current && requestId === requestIdRef.current) {
           setLoading(false);
         }
       }
@@ -136,18 +167,23 @@ export function useFirestorePagination<T>(
     []
   );
 
-  // Fetch current page when page/pageSize/enabled changes
+  // Fetch current page items
   useEffect(() => {
     if (!enabled) return;
-    const cursor = pageCursorsRef.current[page - 1] ?? null;
-    fetchPage(page, pageSize, cursor);
-  }, [page, pageSize, fetchPage, enabled]);
+    const cursor =
+      pageCursorsRef.current[page - 1] === undefined
+        ? null
+        : pageCursorsRef.current[page - 1];
+    void fetchPage(page, pageSize, cursor);
+  }, [page, pageSize, reloadTick, fetchPage, enabled]);
+
+  const hasMore = hasMoreFromFetch || page * pageSize < totalCount;
 
   const nextPage = useCallback(() => {
-    if (page * pageSize < totalCount) {
+    if (hasMore) {
       setPage((p) => p + 1);
     }
-  }, [page, pageSize, totalCount]);
+  }, [hasMore]);
 
   const prevPage = useCallback(() => {
     if (page > 1) {
@@ -157,44 +193,26 @@ export function useFirestorePagination<T>(
 
   const refresh = useCallback(async () => {
     if (!enabled) return;
-    try {
-      const countSnap = await getCountFromServer(createQueryRef.current());
-      setTotalCount(countSnap.data().count);
-    } catch (err) {
-      console.error("Error updating count on refresh:", err);
-    }
-    const cursor = pageCursorsRef.current[page - 1] ?? null;
-    await fetchPage(page, pageSize, cursor);
-  }, [enabled, page, pageSize, fetchPage]);
+    const cursor =
+      pageCursorsRef.current[page - 1] === undefined
+        ? null
+        : pageCursorsRef.current[page - 1];
+    // Run count and page fetch concurrently so a slow count never delays page retry.
+    await Promise.allSettled([fetchCount(), fetchPage(page, pageSize, cursor)]);
+  }, [enabled, page, pageSize, fetchCount, fetchPage]);
 
-  const hasMore = page * pageSize < totalCount;
-
-  return useMemo(
-    () => ({
-      items,
-      loading,
-      error,
-      page,
-      pageSize,
-      setPage,
-      setPageSize,
-      totalCount,
-      hasMore,
-      nextPage,
-      prevPage,
-      refresh,
-    }),
-    [
-      items,
-      loading,
-      error,
-      page,
-      pageSize,
-      totalCount,
-      hasMore,
-      nextPage,
-      prevPage,
-      refresh,
-    ]
-  );
+  return {
+    items,
+    loading,
+    error,
+    page,
+    pageSize,
+    setPage,
+    setPageSize,
+    totalCount,
+    hasMore,
+    nextPage,
+    prevPage,
+    refresh,
+  };
 }

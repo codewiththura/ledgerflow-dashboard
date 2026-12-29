@@ -1,0 +1,144 @@
+rules_version = '2';
+
+// LedgerFlow Firestore Security Rules
+// Deploy in Firebase Console -> Firestore Database -> Rules -> Publish
+// (or via `firebase deploy --only firestore:rules`).
+//
+// Role model:
+// - admin: full access to all collections, private records, accounts, users, and settings.
+// - moderator (standard user): approved users who can ONLY read/write `shared == true`
+//   sales, incomes, and expenses, manage products/catalogs (no product delete),
+//   read app settings, and update ONLY `currentBalance` on accounts inside client transactions.
+//
+// NOTE: Moving balance updates into Cloud Functions / Admin SDK would let you
+// restrict `accounts` writes strictly to admins as well.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userExists() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isApproved() {
+      return userExists() &&
+        userDoc().data.approved == true &&
+        (userDoc().data.role == "admin" || userDoc().data.role == "moderator");
+    }
+
+    function isAdmin() {
+      return isApproved() && userDoc().data.role == "admin";
+    }
+
+    // Users collection
+    // - Self can read own profile (required for AuthProvider bootstrap & live role sync).
+    // - Self can ONLY create an unapproved moderator profile (prevents self-promotion).
+    //   Bootstrap the very first admin manually in Firebase Console if starting fresh.
+    // - Only admins can list all users, change role/approved status, or delete profiles.
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.role == "moderator" &&
+        request.resource.data.approved == false;
+      allow update: if isAdmin();
+      allow delete: if isAdmin() && request.auth.uid != userId;
+    }
+
+    // Visibility-scoped financial ledger collections: sales, incomes, expenses
+    // - Admins: full read/write on both shared and private records.
+    // - Moderators: STRICTLY isolated to `shared == true` for read, create, update, delete.
+    match /sales/{saleId} {
+      allow read: if isAdmin() || (isApproved() && resource.data.shared == true);
+      allow create: if isAdmin() || (isApproved() && request.resource.data.shared == true);
+      allow update: if isAdmin() || (
+        isApproved() &&
+        resource.data.shared == true &&
+        request.resource.data.shared == true
+      );
+      allow delete: if isAdmin() || (isApproved() && resource.data.shared == true);
+    }
+
+    match /incomes/{incomeId} {
+      allow read: if isAdmin() || (isApproved() && resource.data.shared == true);
+      allow create: if isAdmin() || (isApproved() && request.resource.data.shared == true);
+      allow update: if isAdmin() || (
+        isApproved() &&
+        resource.data.shared == true &&
+        request.resource.data.shared == true
+      );
+      allow delete: if isAdmin() || (isApproved() && resource.data.shared == true);
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if isAdmin() || (isApproved() && resource.data.shared == true);
+      allow create: if isAdmin() || (isApproved() && request.resource.data.shared == true);
+      allow update: if isAdmin() || (
+        isApproved() &&
+        resource.data.shared == true &&
+        request.resource.data.shared == true
+      );
+      allow delete: if isAdmin() || (isApproved() && resource.data.shared == true);
+    }
+
+    // Product catalog: moderators can create/update; only admins can delete.
+    match /products/{productId} {
+      allow read, create, update: if isApproved();
+      allow delete: if isAdmin();
+    }
+
+    // Supporting catalogs
+    match /categories/{categoryId} {
+      allow read, write: if isApproved();
+    }
+
+    match /services/{serviceId} {
+      allow read, write: if isApproved();
+    }
+
+    match /discounts/{discountId} {
+      allow read, write: if isApproved();
+    }
+
+    // Financial accounts
+    // - Admins: full control.
+    // - Approved moderators: read (for default account resolution in forms) and
+    //   update ONLY `currentBalance` on ACTIVE (non-closed) accounts.
+    match /accounts/{accountId} {
+      allow read: if isApproved();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        isApproved() &&
+        resource.data.status != "closed" &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(["currentBalance"]) &&
+        request.resource.data.currentBalance is number
+      );
+    }
+
+    // Account adjustments & internal transfers (strictly admin-only)
+    match /account_adjustments/{adjustmentId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Global app settings (e.g. default account)
+    match /settings/{settingId} {
+      allow read: if isApproved();
+      allow write: if isAdmin();
+    }
+
+    // Default deny-all fallback
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

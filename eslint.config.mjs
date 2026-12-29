@@ -12,9 +12,6 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    // Unrelated local desktop app & exported data snapshots
-    "app/account-vault-desktop/**",
-    "exports/**",
   ]),
 ]);
 

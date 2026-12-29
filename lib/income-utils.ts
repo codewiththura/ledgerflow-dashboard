@@ -1,18 +1,36 @@
-import type { Income } from "../types/transaction.ts";
-import {
-  canManageLedgerRecord,
-  validateLedgerEntryInput,
-  type LedgerEntryValidationInput,
-  type LedgerEntryValidationResult,
-} from "./validation.ts";
+import { canManageLedgerRecord } from "./permissions.ts";
 
 /**
  * Utility functions, validation, and permissions for Custom Income operations.
  */
 
-export type { Income };
-export type IncomeValidationInput = LedgerEntryValidationInput;
-export type IncomeValidationResult = LedgerEntryValidationResult;
+export interface Income {
+  id: string;
+  title: string;
+  amount: number;
+  accountId: string;
+  accountName?: string;
+  date: string;
+  note?: string;
+  incomeType?: "business" | "personal" | "other";
+  shared: boolean;
+  createdBy: string;
+  createdByEmail?: string;
+  createdAt: string;
+}
+
+export interface IncomeValidationInput {
+  title: string;
+  amount: string | number;
+  accountId: string;
+  date: string;
+}
+
+export interface IncomeValidationResult {
+  isValid: boolean;
+  error: string | null;
+  parsedAmount: number;
+}
 
 /**
  * Validates income form fields for create and edit operations.
@@ -20,10 +38,47 @@ export type IncomeValidationResult = LedgerEntryValidationResult;
 export function validateIncomeInput(
   input: IncomeValidationInput
 ): IncomeValidationResult {
-  return validateLedgerEntryInput(input, {
-    titleLabel: "Income title",
-    accountError: "Please select a deposit account.",
-  });
+  const trimmedTitle = (input.title || "").trim();
+  if (!trimmedTitle) {
+    return {
+      isValid: false,
+      error: "Income title is required.",
+      parsedAmount: 0,
+    };
+  }
+
+  const parsedAmount =
+    typeof input.amount === "number" ? input.amount : parseFloat(input.amount);
+
+  if (isNaN(parsedAmount) || parsedAmount <= 0) {
+    return {
+      isValid: false,
+      error: "Amount must be a valid positive number.",
+      parsedAmount: 0,
+    };
+  }
+
+  if (!input.accountId || !input.accountId.trim()) {
+    return {
+      isValid: false,
+      error: "Please select a deposit account.",
+      parsedAmount: 0,
+    };
+  }
+
+  if (!input.date || !input.date.trim()) {
+    return {
+      isValid: false,
+      error: "Date is required.",
+      parsedAmount: 0,
+    };
+  }
+
+  return {
+    isValid: true,
+    error: null,
+    parsedAmount,
+  };
 }
 
 /**
@@ -36,3 +91,4 @@ export function canManageIncome(
 ): boolean {
   return canManageLedgerRecord(userRole);
 }
+
