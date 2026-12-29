@@ -164,6 +164,42 @@ export interface QuickMetricsSummary {
   totalOrders: number;
 }
 
+export interface AdjustmentLike {
+  type?: string;
+  amount?: number;
+  date?: string;
+  createdAt?: string;
+}
+
+export interface AdjustmentsSummary {
+  cashIn: number;
+  cashOut: number;
+  net: number;
+}
+
+export function computeAdjustmentsSummary(
+  adjustments: AdjustmentLike[],
+  start: Date,
+  end: Date
+): AdjustmentsSummary {
+  let cashIn = 0;
+  let cashOut = 0;
+
+  for (const adj of adjustments) {
+    const rawDate = adj.date || (adj.createdAt ? adj.createdAt.slice(0, 10) : "");
+    if (!isWithinRange(rawDate, start, end)) continue;
+
+    const amt = Number(adj.amount) || 0;
+    if (adj.type === "in") {
+      cashIn += amt;
+    } else if (adj.type === "out") {
+      cashOut += amt;
+    }
+  }
+
+  return { cashIn, cashOut, net: cashIn - cashOut };
+}
+
 export function computeProfitMarginPercent(
   netProfit: number,
   totalInflow: number

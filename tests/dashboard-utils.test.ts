@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildRecentActivity,
   buildRevenueTrendData,
+  computeAdjustmentsSummary,
   computeChannelBreakdown,
   computeExpenseBreakdown,
   computePendingInstallments,
@@ -358,5 +359,22 @@ describe("Pending Installments, Channels, Expenses, Activity & Quick Metrics", (
     assert.equal(empty.collectionRate, null);
     assert.equal(empty.averageOrderValue, 0);
     assert.equal(empty.activeCustomers, 0);
+  });
+
+  it("summarizes manual account adjustments strictly within the selected period", () => {
+    const start = new Date(2026, 11, 1);
+    const end = new Date(2026, 11, 31);
+    const summary = computeAdjustmentsSummary(
+      [
+        { type: "in", amount: 500000, date: "2026-11-15" }, // outside range
+        { type: "in", amount: 200000, date: "2026-12-05" },
+        { type: "out", amount: 75000, createdAt: "2026-12-20T10:00:00Z" },
+        { type: "initial_balance", amount: 999999, date: "2026-12-01" }, // ignored
+      ],
+      start,
+      end
+    );
+
+    assert.deepEqual(summary, { cashIn: 200000, cashOut: 75000, net: 125000 });
   });
 });
